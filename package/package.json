@@ -2,14 +2,14 @@
   "name": "opencode-mistral-vibe",
   "version": "0.2.1",
   "license": "MIT",
-  "author": "itsSivvis",
+  "author": "AiPrimitivesStudio",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/itsSivvis/opencode-mistral-vibe.git"
+    "url": "git+https://github.com/AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe.git"
   },
-  "homepage": "https://github.com/itsSivvis/opencode-mistral-vibe#readme",
+  "homepage": "https://github.com/AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#readme",
   "bugs": {
-    "url": "https://github.com/itsSivvis/opencode-mistral-vibe/issues"
+    "url": "https://github.com/AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe/issues"
   },
   "keywords": [
     "opencode",

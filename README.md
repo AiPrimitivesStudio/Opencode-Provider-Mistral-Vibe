@@ -23,12 +23,59 @@ that means:
   surface with their real cause - including an observed network diagnostic when
   you are offline - never a generic "run setup" mask.
 
+## How it works
+
+```mermaid
+flowchart TB
+    OC["OpenCode<br/>session, tools, history, approvals"]
+
+    subgraph PLUGIN["mistral-vibe plugin - TypeScript"]
+        IDX["index.ts<br/>provider, models, costs"]
+        MODEL["model.ts<br/>AI SDK adapter"]
+        PROC["process.ts<br/>bridge lifecycle"]
+        RT["runtime.ts<br/>runtime bootstrap"]
+    end
+
+    subgraph BRIDGE["Python bridge - one short-lived process per request"]
+        B["bridge.py<br/>NDJSON over stdio"]
+    end
+
+    subgraph VIBE["Vibe runtime - mistral-vibe 3.1.x"]
+        CFG["orchestrator<br/>+ user model config"]
+        OIDC["OIDC credential<br/>resolution"]
+        ADAPTER["Vibe's Mistral<br/>completion adapter"]
+    end
+
+    KEYS[("~/.vibe<br/>shared login store")]
+    API["Mistral API<br/>billed to the Vibe plan"]
+
+    OC -->|"model request"| MODEL
+    MODEL --> PROC
+    IDX -.->|"catalog probe on connect and reload"| PROC
+    RT -->|"pinned 3.1.3 if nothing compatible"| PROC
+    PROC -->|"spawn"| B
+    B --> CFG
+    B --> OIDC
+    B --> ADAPTER
+    OIDC --> KEYS
+    ADAPTER -->|"HTTPS, vibe_code client metadata"| API
+    API -.->|"streamed deltas, tool calls, usage"| B
+    B -->|"events"| PROC
+    PROC --> MODEL
+    MODEL --> OC
+```
+
+Every request crosses the plugin as one Python process speaking NDJSON over
+stdio: OpenCode keeps ownership of the agent loop, Vibe keeps ownership of
+transport and credentials, and the only thing that leaves the machine is the
+HTTPS call Mistral's own Vibe adapter makes - metered against your plan.
+
 ## Quick start
 
 On the machine running the OpenCode server:
 
 ```sh
-opencode plugin add "github:itsSivvis/opencode-mistral-vibe#main::path:package"
+opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#main::path:package"
 ```
 
 Then, inside OpenCode:
@@ -44,7 +91,7 @@ same login.
 Pin a version by pointing at a tag instead of the branch:
 
 ```sh
-opencode plugin add "github:itsSivvis/opencode-mistral-vibe#v0.2.1::path:package"
+opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#v0.2.1::path:package"
 ```
 
 ## Non-standard setups
