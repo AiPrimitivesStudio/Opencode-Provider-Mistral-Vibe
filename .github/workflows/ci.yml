@@ -9,6 +9,34 @@ on:
 # workflow_call) before every release; PRs run them standalone here.
 
 jobs:
+  commit-policy:
+    # The commit message style IS the release policy (cd.yml derives the
+    # semver bump from it); reject pull requests that do not follow it.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Enforce commit message policy
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha }}"
+          pattern='^(feat|fix|chore|docs|test|refactor|perf|ci|build|style)(\([a-z0-9._/-]+\))?!?: .+'
+          status=0
+          while IFS= read -r subject; do
+            if ! grep -qE "$pattern" <<< "$subject"; then
+              echo "::error::Commit message does not follow the policy: '$subject'"
+              echo "   Required format: <type>(<scope>)?: <subject>"
+              echo "   Allowed types: feat fix chore docs test refactor perf ci build style"
+              echo "   Version mapping: BREAKING CHANGE or '!' -> SEMVER_MAJOR, feat -> SEMVER_MINOR,"
+              echo "                   fix -> SEMVER_PATCH, all other types -> SEMVER_PATCH"
+              status=1
+            fi
+          done < <(git log --format='%s' "$base"..HEAD)
+          exit $status
+
   test:
     # windows-latest: the suite is verified on Windows. The macOS/Linux run of
     # the matrix needs the remaining unix-specific test fixtures (exec bits,

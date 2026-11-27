@@ -46,7 +46,33 @@ required from contributors - the maintainer runs them before releasing.
   (`call_source = "vibe_code"`, forced OIDC flag, redaction); changes there
   need explicit tests proving the invariant still holds.
 
-## Commit style
+## Commit messages are the release policy
 
-A short imperative subject line, blank line, then the why. Squash-merging is
-the default, so your PR title becomes the commit message.
+This repository releases continuously: every merge to `main` cuts a
+[semantic version](https://semver.org/) release, and the release version is
+derived from your commit messages. CI therefore rejects pull requests whose
+commits do not follow the format:
+
+```
+<type>(<scope>)?: <subject>
+```
+
+Allowed types: `feat`, `fix`, `chore`, `docs`, `test`, `refactor`, `perf`,
+`ci`, `build`, `style`.
+
+The mapping to semantic versioning:
+
+| Your commit                                        | Release bump    |
+|---------------------------------------------------|-----------------|
+| `BREAKING CHANGE:` footer, or `<type>!:`          | **SEMVER_MAJOR** |
+| `feat:`                                           | **SEMVER_MINOR** |
+| `fix:`                                            | **SEMVER_PATCH** |
+| any other type from the list above                | **SEMVER_PATCH** |
+
+Notes:
+
+- Squash-merging is the default, so your PR title becomes the commit message
+  on `main` - write the PR title in the same format.
+- The release pipeline (`cd.yml`) reads exactly this mapping; there is no
+  version file to bump by hand.
+- A short imperative subject line, blank line, then the why.
