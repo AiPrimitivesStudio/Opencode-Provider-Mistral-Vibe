@@ -2,9 +2,11 @@ name: 00 - Continuous Integration
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
+  workflow_call:
+
+# Pushes to main are covered by cd.yml, which runs these same gates (via
+# workflow_call) before every release; PRs run them standalone here.
 
 jobs:
   test:
