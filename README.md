@@ -35,13 +35,28 @@ opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#ma
 
 Then, inside OpenCode:
 
-1. `/connect` -> **Mistral Vibe** -> **Use Vibe login**
-2. Pick a model in `/models`, for example `mistral-vibe/mistral-medium-3.5#high`
+1. `/connect` -> **Mistral Vibe** -> **Use Vibe login**. If you already use
+   the `vibe` CLI and are logged in, you are done: pick a model in `/models`.
+2. An OpenCode-only machine has no credentials yet - the login command is
+   not executed by OpenCode; run it once from a terminal, exactly as the
+   connection status names it (the plugin-managed `vibe` binary), e.g.:
 
-That is all. A compatible pinned runtime is resolved or installed
-automatically on first load, and the login is stored once in Vibe's own
-credential store (`~/.vibe`) - if you also use the `vibe` CLI, both share the
-same login.
+   ```sh
+   # Windows
+   "%USERPROFILE%\.config\opencode\mistral-vibe-runtime\<pinned version>\Scripts\vibe.exe" --setup
+   # macOS / Linux
+   ~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
+   ```
+
+   It opens a browser to sign in to Mistral and stores the credential once
+   in `~/.vibe` (shared with the `vibe` CLI, should you ever install it).
+3. Reconnect Mistral Vibe (`/connect` again), then pick a model in `/models`,
+   for example `mistral-vibe/mistral-medium-3.5#high`.
+
+On a machine with no Vibe at all, the plugin installs its pinned runtime in
+the background on first load - give that a moment; the login command in step
+2 only exists once that install has finished (the connection status names it
+from then on).
 
 Pin a version by pointing at a tag instead of the branch:
 
