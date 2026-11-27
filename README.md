@@ -2,7 +2,7 @@
 
 Adds [Mistral Vibe](https://github.com/mistralai/mistral-vibe) to
 [OpenCode](https://opencode.ai) as a model provider, so your coding agent runs
-on the models your Vibe plan already pays for - not on a pay-per-token API key.
+on the models your Vibe plan already pays for and not on a pay-per-token API key.
 
 Every model request is executed by a small local Python bridge that uses Vibe's
 own completion adapter, model configuration and OIDC credential. In practice
