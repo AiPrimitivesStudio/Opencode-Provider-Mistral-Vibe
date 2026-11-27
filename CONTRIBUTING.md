@@ -1,12 +1,32 @@
 # Contributing
 
-Thanks for improving the Mistral Vibe provider for OpenCode. Fork away and
-open a pull request - the setup below is all a contribution needs.
+Thanks for improving the Mistral Vibe provider for OpenCode. Contributions
+are **fork-based**: fork the repository, work on a branch in your fork, and
+open a pull request against `main`.
 
-## Setup
+## Fork workflow
 
 ```sh
-git clone https://github.com/AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe.git
+# 1. Fork AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe on GitHub, then:
+git clone https://github.com/<your-account>/Opencode-Provider-Mistral-Vibe.git
+cd Opencode-Provider-Mistral-Vibe
+git switch -c <type>-<short-description>   # e.g. ci-template-check
+
+# 2. Develop (setup below), commit following the message template,
+#    and run the offline gates before pushing.
+
+# 3. Push your branch to your fork and open the PR:
+git push -u origin <type>-<short-description>
+#    PR target: AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe:main
+```
+
+CI runs on every pull request. For a first-time outside contributor the
+workflow run needs a one-time maintainer approval (GitHub's fork-PR policy) -
+that is normal, nothing you need to do.
+
+## Setup (inside your fork)
+
+```sh
 cd Opencode-Provider-Mistral-Vibe/package
 npm install
 ```
