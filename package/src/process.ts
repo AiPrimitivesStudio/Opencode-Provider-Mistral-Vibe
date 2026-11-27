@@ -12,7 +12,6 @@ import {
   installRuntime,
   managedRuntime,
   probeVersion,
-  REQUIRED_VIBE_VERSION,
   resolveRuntimePython,
   runtimeBase,
   vibeNextTo,

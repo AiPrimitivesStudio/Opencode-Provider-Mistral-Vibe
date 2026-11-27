@@ -2,9 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { environment } from "../src/process.ts"
-import { runBridge, vibePython, pluginDir, bridgePath } from "./helpers.mjs"
+import { runBridge, vibePython, bridgePath } from "./helpers.mjs"
 
 // The bridge child must receive exactly the environment the plugin injects —
 // these tests run bridge.py the way the opencode server does.
