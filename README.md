@@ -36,7 +36,7 @@ Then, inside OpenCode:
 1. `/connect` -> **Mistral Vibe** -> **Use Vibe login**
 2. Pick a model in `/models`, for example `mistral-vibe/mistral-medium-3.5#high`
 
-That is all. The runtime (mistral-vibe 3.1.x) is resolved or installed
+That is all. A compatible pinned runtime is resolved or installed
 automatically on first load, and the login is stored once in Vibe's own
 credential store (`~/.vibe`) - if you also use the `vibe` CLI, both share the
 same login.
@@ -64,7 +64,7 @@ flowchart TB
         B["bridge.py<br/>NDJSON over stdio"]
     end
 
-    subgraph VIBE["Vibe runtime - mistral-vibe 3.1.x"]
+    subgraph VIBE["Vibe runtime - pinned mistral-vibe"]
         CFG["orchestrator<br/>+ user model config"]
         OIDC["OIDC credential<br/>resolution"]
         ADAPTER["Vibe's Mistral<br/>completion adapter"]
@@ -76,7 +76,7 @@ flowchart TB
     OC -->|"model request"| MODEL
     MODEL --> PROC
     IDX -.->|"catalog probe on connect and reload"| PROC
-    RT -->|"pinned 3.1.3 if nothing compatible"| PROC
+    RT -->|"pinned runtime if nothing compatible"| PROC
     PROC -->|"spawn"| B
     B --> CFG
     B --> OIDC
@@ -98,21 +98,26 @@ HTTPS call Mistral's own Vibe adapter makes - metered against your plan.
 
 ### Runtime resolution and the bootstrap
 
-The plugin needs a mistral-vibe **3.1.x** runtime (its bridge speaks Vibe's
-internal Python adapter API; tested against 3.1.0 - 3.1.3). At startup it picks
-a runtime in this order:
+The plugin speaks Vibe's internal Python adapter API, so it is deliberately
+**pinned to one tested runtime version** - never floating. The pin lives in a
+single source constant (`REQUIRED_VIBE_VERSION` in
+`package/src/runtime.ts`); the managed runtime, the automatic install and the
+compatibility gate all derive from it, and a runtime outside the pinned line
+fails with an explicit error naming the version it needs instead of guessing.
+At startup it picks a runtime in this order:
 
 1. `OPENCODE_VIBE_PYTHON` - an explicit interpreter path, used as-is;
 2. the plugin-managed runtime it installed itself
-   (`~/.config/opencode/mistral-vibe-runtime/3.1.3/`);
-3. any Vibe you already have - **but only if its version passes the 3.1.x gate**.
+   (`~/.config/opencode/mistral-vibe-runtime/<pinned version>/`);
+3. any Vibe you already have - **but only if its version is on the pinned
+   runtime's line**.
 
 If nothing compatible exists, the plugin installs its own pinned copy in the
 background: atomically (temp dir + swap), behind a cross-process lock, without
 ever upgrading, downgrading or otherwise touching a Vibe you already use. Your
-own 3.2.x tool keeps working for your CLI use; OpenCode runs on its private
-3.1.3. Installs never block server startup, and a failed install surfaces its
-real cause.
+own tool keeps working for your CLI use, whatever version it runs; OpenCode
+uses its private pinned copy. Installs never block server startup, and a
+failed install surfaces its real cause.
 
 - `OPENCODE_VIBE_AUTO_INSTALL=0` - disable the bootstrap; the plugin then fails
   loudly instead of silently using an incompatible runtime.
