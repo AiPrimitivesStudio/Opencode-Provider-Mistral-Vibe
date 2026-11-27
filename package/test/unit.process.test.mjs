@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { chmodSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { environment, python, resolvePython, vibeLoginHint } from "../src/process.ts"
@@ -109,10 +110,11 @@ test("resolvePython() resolves the discovered compatible runtime", async () => {
   writeFileSync(sibling, "")
   chmodSync(launcher, 0o755)
   chmodSync(sibling, 0o755)
-  // Discovery resolves the launcher through realpath: where TMP is an 8.3
-  // short path (GitHub runners) that changes the directory, so the probe
-  // cache must be seeded and asserted with the resolved location.
-  const realDir = dirname(realpathSync(launcher))
+  // Discovery resolves the launcher through the native async realpath, which
+  // expands 8.3 short path components (GitHub runners expose TMP as
+  // C:\Users\RUNNER~1). The probe cache seed and the assertion must use the
+  // exact same resolver.
+  const realDir = dirname(await realpath(launcher))
   const realSibling = join(realDir, process.platform === "win32" ? "python.exe" : "python")
   const previousPath = process.env.OPENCODE_VIBE_PATH
   const previousPython = process.env.OPENCODE_VIBE_PYTHON

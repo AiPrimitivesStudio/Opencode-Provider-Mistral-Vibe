@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test, beforeEach, afterEach } from "node:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -236,10 +237,10 @@ test("python() resolves a sibling interpreter next to the vibe launcher", async 
   process.env.OPENCODE_VIBE_PATH = launcher
   writeFileSync(join(dir, "python.exe"), "")
   try {
-    // python() resolves the launcher through realpath first: on machines
-    // where TMP is an 8.3 short path (GitHub runners), that changes the
-    // directory, so the expectation must use the resolved location too.
-    const realDir = dirname(realpathSync(launcher))
+    // python() resolves the launcher through the native async realpath, which
+    // expands 8.3 short path components (GitHub runners expose TMP as
+    // C:\Users\RUNNER~1). The expectation must use the exact same resolver.
+    const realDir = dirname(await realpath(launcher))
     assert.equal(await python(), join(realDir, "python.exe"))
   } finally {
     delete process.env.OPENCODE_VIBE_PATH
