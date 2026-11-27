@@ -39,7 +39,7 @@ if "--warm" in sys.argv and os.environ.get("FAKE_BRIDGE_WARM_PID_FILE"):
 line = sys.stdin.readline()
 try:
     request = json.loads(line)
-except Exception:
+except Exception:  # noqa: BLE001 - any malformed stdin acts out the invalid-json scenario
     request = {"scenario": "invalid-json"}
 if not request.get("scenario") and os.environ.get("FAKE_BRIDGE_SCENARIO"):
     request["scenario"] = os.environ["FAKE_BRIDGE_SCENARIO"]

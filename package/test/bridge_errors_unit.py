@@ -59,7 +59,6 @@ def main():
     #     interpreter in use, so the login runs on the plugin-managed runtime
     #     (not whatever happens to be first on the user's PATH).
     import pathlib as _pl
-    import sys as _sys
     import tempfile as _tf
     import types as _types
 

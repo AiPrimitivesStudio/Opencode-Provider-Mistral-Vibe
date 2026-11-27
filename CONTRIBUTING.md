@@ -23,9 +23,10 @@ CI runs these on every pull request, and they are the same commands locally:
 npm run typecheck      # tsc --noEmit
 npm run test:unit      # offline unit suite, no API spend
 npm run coverage:unit  # c8 gate: >= 85% lines AND >= 85% branches
+ruff check .           # Python lint (pip install ruff; config in ruff.toml)
 ```
 
-All three are expected green before review.
+All four are expected green before review.
 
 The token-spending suites (`npm run test:e2e`, `npm run coverage`) hit the real
 Mistral API through the real Vibe plan and are **not** run in CI and are not

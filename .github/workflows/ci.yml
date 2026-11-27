@@ -80,6 +80,11 @@ jobs:
         working-directory: package
         run: npm run typecheck
 
+      - name: Lint Python (ruff)
+        run: |
+          python -m pip install --quiet --disable-pip-version-check "ruff==0.17.6"
+          ruff check package
+
       - name: Unit tests (offline, no API spend)
         working-directory: package
         run: npm run test:unit
