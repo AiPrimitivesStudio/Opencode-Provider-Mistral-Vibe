@@ -1,0 +1,54 @@
+{
+  "name": "opencode-mistral-vibe",
+  "version": "0.2.1",
+  "license": "MIT",
+  "author": "itsSivvis",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/itsSivvis/opencode-mistral-vibe.git"
+  },
+  "homepage": "https://github.com/itsSivvis/opencode-mistral-vibe#readme",
+  "bugs": {
+    "url": "https://github.com/itsSivvis/opencode-mistral-vibe/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "mistral",
+    "vibe",
+    "coding-agent"
+  ],
+  "prettier": {
+    "semi": false,
+    "printWidth": 120
+  },
+  "description": "Mistral Vibe model integration for OpenCode V2",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --import ./test/loader.mjs --experimental-transform-types --test \"test/*.test.mjs\"",
+    "test:unit": "node --import ./test/loader.mjs --experimental-transform-types --test \"test/unit*.test.mjs\"",
+    "test:e2e": "node --import ./test/loader.mjs --experimental-transform-types --test \"test/bridge*.test.mjs\" \"test/e2e*.test.mjs\"",
+    "typecheck": "tsc --noEmit",
+    "coverage": "c8 --check-coverage --lines 85 --branches 85 --all --include \"src/**/*.ts\" --reporter=text --reporter=text-summary node --import ./test/loader.mjs --experimental-transform-types --test \"test/*.test.mjs\"",
+    "dev": "node ../../../scripts/dev.mjs",
+    "publish": "node ../../../scripts/publish.mjs"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.2.5"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.2.5",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@ai-sdk/provider": "4.0.39"
+  },
+  "main": "./src/index.ts"
+}
