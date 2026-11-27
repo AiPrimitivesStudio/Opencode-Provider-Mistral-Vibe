@@ -23,6 +23,30 @@ that means:
   surface with their real cause - including an observed network diagnostic when
   you are offline - never a generic "run setup" mask.
 
+## Quick start
+
+On the machine running the OpenCode server:
+
+```sh
+opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#main::path:package"
+```
+
+Then, inside OpenCode:
+
+1. `/connect` -> **Mistral Vibe** -> **Use Vibe login**
+2. Pick a model in `/models`, for example `mistral-vibe/mistral-medium-3.5#high`
+
+That is all. The runtime (mistral-vibe 3.1.x) is resolved or installed
+automatically on first load, and the login is stored once in Vibe's own
+credential store (`~/.vibe`) - if you also use the `vibe` CLI, both share the
+same login.
+
+Pin a version by pointing at a tag instead of the branch:
+
+```sh
+opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#v0.2.1::path:package"
+```
+
 ## How it works
 
 ```mermaid
@@ -69,30 +93,6 @@ Every request crosses the plugin as one Python process speaking NDJSON over
 stdio: OpenCode keeps ownership of the agent loop, Vibe keeps ownership of
 transport and credentials, and the only thing that leaves the machine is the
 HTTPS call Mistral's own Vibe adapter makes - metered against your plan.
-
-## Quick start
-
-On the machine running the OpenCode server:
-
-```sh
-opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#main::path:package"
-```
-
-Then, inside OpenCode:
-
-1. `/connect` -> **Mistral Vibe** -> **Use Vibe login**
-2. Pick a model in `/models`, for example `mistral-vibe/mistral-medium-3.5#high`
-
-That is all. The runtime (mistral-vibe 3.1.x) is resolved or installed
-automatically on first load, and the login is stored once in Vibe's own
-credential store (`~/.vibe`) - if you also use the `vibe` CLI, both share the
-same login.
-
-Pin a version by pointing at a tag instead of the branch:
-
-```sh
-opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#v0.2.1::path:package"
-```
 
 ## Non-standard setups
 
