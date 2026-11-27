@@ -46,28 +46,64 @@ required from contributors - the maintainer runs them before releasing.
   (`call_source = "vibe_code"`, forced OIDC flag, redaction); changes there
   need explicit tests proving the invariant still holds.
 
-## Commit messages are the release policy
+## Commit message template
 
 This repository releases continuously: every merge to `main` cuts a
-[semantic version](https://semver.org/) release, and the version bump is
-declared by your commit message. Each commit carries **exactly one** release
-token:
+[semantic version](https://semver.org/) release from your commit message.
+Every commit in a pull request follows this template - CI rejects commits
+that deviate from it:
 
-| Token in the commit message | Release it cuts |
-|-----------------------------|-----------------|
-| `SEMVER_MAJOR`              | a major release |
-| `SEMVER_MINOR`              | a minor release |
-| `SEMVER_PATCH`              | a patch release |
+```
+<type>(<scope>)?: <subject>
+
+Optional body: the why behind the change, not the what, wrapped at 100
+characters. Skip it when the subject says it all.
+
+SEMVER_PATCH
+```
+
+### Subject line
+
+- `<type>` (required, lowercase): `feat`, `fix`, `chore`, `docs`, `test`,
+  `refactor`, `perf`, `ci`, `build`, `style`
+- `<scope>` (optional, lowercase with `-` and `.`): the area, e.g. `bridge`,
+  `runtime`, `ci`
+- `<subject>` (required): imperative mood ("add", not "added"), no trailing
+  period, at most **72 characters**
+
+### Release token line (required)
+
+The message ends with exactly one of these as a **standalone line**:
+
+| Token line     | Release it cuts |
+|----------------|-----------------|
+| `SEMVER_MAJOR` | a major release |
+| `SEMVER_MINOR` | a minor release |
+| `SEMVER_PATCH` | a patch release |
 
 Rules:
 
-- CI rejects pull requests whose commits do not declare exactly one token.
+- Only a standalone line counts, so mentioning a token in prose has no
+  versioning effect; a commit carrying more than one distinct token is
+  rejected.
 - The release takes the **highest** token among the commits being released.
-- Subjects still follow `<type>(<scope>)?: <subject>` with types `feat`,
-  `fix`, `chore`, `docs`, `test`, `refactor`, `perf`, `ci`, `build`, `style` -
-  for readable history only. The type does **not** determine the bump, and
-  `BREAKING CHANGE` footers have no versioning effect: only the token does.
-- Squash-merging is the default, so your PR title becomes the commit message
-  on `main` - put the token in the title or description accordingly.
-- Do not name token values you do not mean inside a commit body; the release
-  scanner reads them literally.
+- Type prefixes are a readability convention only - the token alone decides
+  the bump. `BREAKING CHANGE` footers have no versioning effect.
+
+### Pull requests
+
+Squash-merging is the default, so your PR title becomes the commit on
+`main`: write the title as the subject line and end the PR description with
+the token line.
+
+### Worked example
+
+```
+fix(runtime): resolve launcher discovery with the native realpath
+
+The sync realpath keeps 8.3 short path components while production code
+uses the native async realpath, which expands them; the test expectations
+now use the same resolver as production code.
+
+SEMVER_PATCH
+```

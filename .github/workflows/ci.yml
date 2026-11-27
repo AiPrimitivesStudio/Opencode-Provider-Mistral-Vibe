@@ -28,14 +28,21 @@ jobs:
           while IFS= read -r -d $'\x1e' message; do
             subject="$(head -n 1 <<< "$message")"
             if ! grep -qE "$format" <<< "$subject"; then
-              echo "::error::Subject does not follow '<type>(<scope>)?: <subject>': '$subject'"
-              echo "   Allowed types: feat fix chore docs test refactor perf ci build style"
+              echo "::error::Subject must follow '<type>(<scope>)?: <subject>' (allowed types: feat fix chore docs test refactor perf ci build style): '$subject'"
               status=1
             fi
-            distinct="$(grep -oE 'SEMVER_(MAJOR|MINOR|PATCH)' <<< "$message" | sort -u | wc -l | tr -d ' ')"
+            if [ "${#subject}" -gt 72 ]; then
+              echo "::error::Subject longer than 72 characters (${#subject}): '$subject'"
+              status=1
+            fi
+            if grep -qE '\.$' <<< "$subject"; then
+              echo "::error::Subject must not end with a period: '$subject'"
+              status=1
+            fi
+            distinct="$(grep -xE 'SEMVER_(MAJOR|MINOR|PATCH)' <<< "$message" | sort -u | wc -l | tr -d ' ')"
             if [ "$distinct" -ne 1 ]; then
-              echo "::error::Commit must declare exactly one release token (SEMVER_MAJOR, SEMVER_MINOR or SEMVER_PATCH): '$subject'"
-              echo "   The token names the release bump; the highest token in the release range wins."
+              echo "::error::Commit must end with exactly one standalone token line (SEMVER_MAJOR, SEMVER_MINOR or SEMVER_PATCH): '$subject'"
+              echo "   Only a standalone line counts, so prose cannot change a version. Template: CONTRIBUTING.md"
               status=1
             fi
           done < <(git log --format='%B%x1e' "$base"..HEAD)

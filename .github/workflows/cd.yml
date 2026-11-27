@@ -51,8 +51,8 @@ jobs:
             # Explicit-token policy: the commit declares the bump; the highest
             # token in the release range wins. No token (direct pushes) -> patch.
             log="$(git log --format='%B' ${latest:+$latest..}HEAD)"
-            if echo "$log" | grep -q 'SEMVER_MAJOR'; then bump=major
-            elif echo "$log" | grep -q 'SEMVER_MINOR'; then bump=minor
+            if echo "$log" | grep -qx 'SEMVER_MAJOR'; then bump=major
+            elif echo "$log" | grep -qx 'SEMVER_MINOR'; then bump=minor
             else bump=patch
             fi
           fi
