@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test, beforeEach, afterEach } from "node:test"
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 // run() spawns the bridge resolved by python()/BRIDGE. Point both at the
@@ -236,7 +236,11 @@ test("python() resolves a sibling interpreter next to the vibe launcher", async 
   process.env.OPENCODE_VIBE_PATH = launcher
   writeFileSync(join(dir, "python.exe"), "")
   try {
-    assert.equal(await python(), join(dir, "python.exe"))
+    // python() resolves the launcher through realpath first: on machines
+    // where TMP is an 8.3 short path (GitHub runners), that changes the
+    // directory, so the expectation must use the resolved location too.
+    const realDir = dirname(realpathSync(launcher))
+    assert.equal(await python(), join(realDir, "python.exe"))
   } finally {
     delete process.env.OPENCODE_VIBE_PATH
     process.env.OPENCODE_VIBE_PYTHON = previousPython

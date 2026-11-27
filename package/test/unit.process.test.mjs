@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { environment, python, resolvePython, vibeLoginHint } from "../src/process.ts"
 
 // The bridge must authenticate against the Vibe plan via the OIDC credential.
@@ -109,15 +109,20 @@ test("resolvePython() resolves the discovered compatible runtime", async () => {
   writeFileSync(sibling, "")
   chmodSync(launcher, 0o755)
   chmodSync(sibling, 0o755)
+  // Discovery resolves the launcher through realpath: where TMP is an 8.3
+  // short path (GitHub runners) that changes the directory, so the probe
+  // cache must be seeded and asserted with the resolved location.
+  const realDir = dirname(realpathSync(launcher))
+  const realSibling = join(realDir, process.platform === "win32" ? "python.exe" : "python")
   const previousPath = process.env.OPENCODE_VIBE_PATH
   const previousPython = process.env.OPENCODE_VIBE_PYTHON
   const previousBase = process.env.OPENCODE_VIBE_RUNTIME_DIR
   delete process.env.OPENCODE_VIBE_PYTHON
   process.env.OPENCODE_VIBE_PATH = launcher
   process.env.OPENCODE_VIBE_RUNTIME_DIR = join(dir, "runtime")
-  _setProbedVersion(sibling, "3.1.2")
+  _setProbedVersion(realSibling, "3.1.2")
   try {
-    assert.equal(await resolvePython(), sibling, "a compatible discovery must be used as-is")
+    assert.equal(await resolvePython(), realSibling, "a compatible discovery must be used as-is")
   } finally {
     if (previousPath === undefined) delete process.env.OPENCODE_VIBE_PATH
     else process.env.OPENCODE_VIBE_PATH = previousPath
