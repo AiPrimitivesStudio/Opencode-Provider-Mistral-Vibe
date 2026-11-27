@@ -85,6 +85,11 @@ export async function resolveRuntimePython(options: ResolveOptions): Promise<str
 
 const probed = new Map<string, string | undefined>()
 
+/** Test seam: pre-seed the version-probe cache so tests stay hermetic (no real Vibe needed). */
+export function _setProbedVersion(python: string, version: string | undefined) {
+  probed.set(python, version)
+}
+
 /** The mistral-vibe version an interpreter has installed, cached per interpreter. */
 export async function probeVersion(python: string): Promise<string | undefined> {
   if (probed.has(python)) return probed.get(python)

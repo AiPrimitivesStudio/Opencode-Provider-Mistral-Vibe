@@ -1,10 +1,8 @@
-# Opencode-Provider-Mistral-Vibe
+# Opencode Provider Mistral-Vibe
 
 Adds [Mistral Vibe](https://github.com/mistralai/mistral-vibe) to
 [OpenCode](https://opencode.ai) as a model provider, so your coding agent runs
 on the models your Vibe plan already pays for - not on a pay-per-token API key.
-
-## What this is
 
 Every model request is executed by a small local Python bridge that uses Vibe's
 own completion adapter, model configuration and OIDC credential. In practice
@@ -24,10 +22,6 @@ that means:
 - **Errors say what happened.** Quota, auth, network and version failures
   surface with their real cause - including an observed network diagnostic when
   you are offline - never a generic "run setup" mask.
-
-Community-maintained integration by
-[itsSivvis](https://github.com/itsSivvis). Not an official Mistral or OpenCode
-plugin.
 
 ## Quick start
 
@@ -158,7 +152,8 @@ cd package
 npm install
 npm run test:unit     # offline gate; no API spend
 npm run typecheck
-npm run coverage      # c8 gate: >= 85% lines AND branches
+npm run coverage:unit # offline c8 gate: >= 85% lines AND branches
+npm run coverage      # full c8 gate (includes the token-spending suites)
 npm run test:e2e      # spends real Vibe tokens
 ```
 

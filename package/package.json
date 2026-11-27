@@ -34,6 +34,7 @@
   "scripts": {
     "test": "node --import ./test/loader.mjs --experimental-transform-types --test \"test/*.test.mjs\"",
     "test:unit": "node --import ./test/loader.mjs --experimental-transform-types --test \"test/unit*.test.mjs\"",
+    "coverage:unit": "c8 --check-coverage --lines 85 --branches 85 --all --include \"src/**/*.ts\" --reporter=text --reporter=text-summary node --import ./test/loader.mjs --experimental-transform-types --test \"test/unit*.test.mjs\"",
     "test:e2e": "node --import ./test/loader.mjs --experimental-transform-types --test \"test/bridge*.test.mjs\" \"test/e2e*.test.mjs\"",
     "typecheck": "tsc --noEmit",
     "coverage": "c8 --check-coverage --lines 85 --branches 85 --all --include \"src/**/*.ts\" --reporter=text --reporter=text-summary node --import ./test/loader.mjs --experimental-transform-types --test \"test/*.test.mjs\"",

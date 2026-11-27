@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    # windows-latest: the suite is verified on Windows. The macOS/Linux run of
+    # the matrix needs the remaining unix-specific test fixtures (exec bits,
+    # HOME-based discovery) hermetic first; extend runs-on then.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The offline unit suite spawns Python (fake bridge + in-process bridge
+      # tests); point the test seam at the runner's interpreter explicitly.
+      - name: Resolve the Python interpreter for the test seams
+        shell: pwsh
+        run: |
+          $python = (Get-Command python).Source
+          "OPENCODE_VIBE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install dependencies
+        working-directory: package
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck
+        working-directory: package
+        run: npm run typecheck
+
+      - name: Unit tests (offline, no API spend)
+        working-directory: package
+        run: npm run test:unit
+
+      - name: Coverage gate (>= 85% lines AND branches)
+        working-directory: package
+        run: npm run coverage:unit
