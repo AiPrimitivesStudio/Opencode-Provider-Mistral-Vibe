@@ -48,11 +48,13 @@ jobs:
           # before the first tag exists.
           if [ -n "$latest" ]; then base="${latest#v}"; fi
           if [ "$bump" = "auto" ]; then
-            # Explicit-token policy: the commit declares the bump; the highest
-            # token in the release range wins. No token (direct pushes) -> patch.
+            # Itemized-token policy: tokens only count inside changes lines
+            # ('- <type>(<scope>)?: <what> (SEMVER_...)'); the highest token in
+            # the release range wins; no tokens (direct pushes) -> patch.
             log="$(git log --format='%B' ${latest:+$latest..}HEAD)"
-            if echo "$log" | grep -qx 'SEMVER_MAJOR'; then bump=major
-            elif echo "$log" | grep -qx 'SEMVER_MINOR'; then bump=minor
+            item='^- (feat|fix|chore|docs|test|refactor|perf|ci|build|style)(\([a-z0-9._/-]+\))?: .+ \(SEMVER_'
+            if echo "$log" | grep -qE "${item}MAJOR\)"; then bump=major
+            elif echo "$log" | grep -qE "${item}MINOR\)"; then bump=minor
             else bump=patch
             fi
           fi

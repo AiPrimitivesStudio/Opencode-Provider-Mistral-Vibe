@@ -12,6 +12,8 @@
 ## Checklist
 
 - [ ] Behavior change is test-first (failing test made green by this PR)
+- [ ] The commit lists its work as changes lines, one token per unit of
+      work; the highest token matches the intended release significance
 - [ ] No error masking: user-visible errors keep their real cause
 - [ ] Guarded invariants untouched or explicitly re-tested (billing metadata
       `vibe_code`, forced OIDC flag, redaction, never-dump prompts)

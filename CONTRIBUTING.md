@@ -58,13 +58,20 @@ that deviate from it:
 ```
 <type>(<scope>)?: <subject>
 
-Optional body: the why behind the change, not the what, wrapped at 100
-characters. Skip it when the subject says it all.
+Optional body: the why behind the change, wrapped at 100 characters.
 
-SEMVER_PATCH
+Changes:
+- <type>(<scope>)?: <what was done> (SEMVER_PATCH)
+- <type>(<scope>)?: <another unit of work in this commit> (SEMVER_MINOR)
 ```
 
+A commit can bundle several units of work - list **every** item you
+performed, each with its own type and token, so nothing is hidden and the
+significance of each piece is stated, not laundered into the subject.
+
 ### Subject line
+
+Names the dominant change.
 
 - `<type>` (required, lowercase): `feat`, `fix`, `chore`, `docs`, `test`,
   `refactor`, `perf`, `ci`, `build`, `style`
@@ -73,39 +80,43 @@ SEMVER_PATCH
 - `<subject>` (required): imperative mood ("add", not "added"), no trailing
   period, at most **72 characters**
 
-### Release token line (required)
+### Changes list (required)
 
-The message ends with exactly one of these as a **standalone line**:
+One line per unit of performed work:
 
-| Token line     | Release it cuts |
-|----------------|-----------------|
-| `SEMVER_MAJOR` | a major release |
-| `SEMVER_MINOR` | a minor release |
-| `SEMVER_PATCH` | a patch release |
+- starts with `- `, then `<type>(<scope>)?: <what was done>`
+- ends with ` (SEMVER_...)` - exactly one token per line:
+
+| Token in the changes line | Release it declares |
+|---------------------------|---------------------|
+| `SEMVER_MAJOR`            | a major release     |
+| `SEMVER_MINOR`            | a minor release     |
+| `SEMVER_PATCH`            | a patch release     |
 
 Rules:
 
-- Only a standalone line counts, so mentioning a token in prose has no
-  versioning effect; a commit carrying more than one distinct token is
-  rejected.
-- The release takes the **highest** token among the commits being released.
+- The commit's bump is the **highest** token among its items; the release
+  takes the highest across the commits being released.
+- Tokens **only count inside changes lines** - prose is ignored, and a
+  standalone token line is rejected, so intent is never silently dropped.
 - Type prefixes are a readability convention only - the token alone decides
   the bump. `BREAKING CHANGE` footers have no versioning effect.
 
 ### Pull requests
 
-Squash-merging is the default, so your PR title becomes the commit on
-`main`: write the title as the subject line and end the PR description with
-the token line.
+Squash-merging is the default, so your PR title becomes the subject line:
+put the changes list at the end of the PR description.
 
 ### Worked example
 
 ```
-fix(runtime): resolve launcher discovery with the native realpath
+feat: runtime bootstrap and honest login hints
 
-The sync realpath keeps 8.3 short path components while production code
-uses the native async realpath, which expands them; the test expectations
-now use the same resolver as production code.
+On a machine with no compatible Vibe the plugin now installs its own
+pinned runtime in the background; login messages name the exact binary.
 
-SEMVER_PATCH
+Changes:
+- feat(runtime): auto-install the pinned runtime when nothing compatible exists (SEMVER_MINOR)
+- fix(ci): make launcher-discovery tests 8.3-short-path safe (SEMVER_PATCH)
+- docs(readme): document the runtime resolution order (SEMVER_PATCH)
 ```

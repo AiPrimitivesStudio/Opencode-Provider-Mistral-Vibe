@@ -24,6 +24,8 @@ jobs:
           set -euo pipefail
           base="${{ github.event.pull_request.base.sha }}"
           format='^(feat|fix|chore|docs|test|refactor|perf|ci|build|style)(\([a-z0-9._/-]+\))?: .+'
+          item='^- (feat|fix|chore|docs|test|refactor|perf|ci|build|style)(\([a-z0-9._/-]+\))?: .+ \(SEMVER_(MAJOR|MINOR|PATCH)\)$'
+          attempted='^- [a-z]+(\([a-z0-9._/-]+\))?: '
           status=0
           while IFS= read -r -d $'\x1e' message; do
             subject="$(head -n 1 <<< "$message")"
@@ -39,10 +41,20 @@ jobs:
               echo "::error::Subject must not end with a period: '$subject'"
               status=1
             fi
-            distinct="$(grep -xE 'SEMVER_(MAJOR|MINOR|PATCH)' <<< "$message" | sort -u | wc -l | tr -d ' ')"
-            if [ "$distinct" -ne 1 ]; then
-              echo "::error::Commit must end with exactly one standalone token line (SEMVER_MAJOR, SEMVER_MINOR or SEMVER_PATCH): '$subject'"
-              echo "   Only a standalone line counts, so prose cannot change a version. Template: CONTRIBUTING.md"
+            items="$(grep -cE "$item" <<< "$message" || true)"
+            if [ "$items" -eq 0 ]; then
+              echo "::error::Commit must list its work as changes lines: '- <type>(<scope>)?: <what> (SEMVER_...)', one per unit of work: '$subject'"
+              echo "   The highest item token is the commit's bump. Template: CONTRIBUTING.md"
+              status=1
+            fi
+            malformed="$(grep -E "$attempted" <<< "$message" | grep -cvE "$item" || true)"
+            if [ "$malformed" -gt 0 ]; then
+              echo "::error::Changes lines must match '- <type>(<scope>)?: <what> (SEMVER_...)' exactly (one token per line):"
+              grep -E "$attempted" <<< "$message" | grep -vE "$item" | sed 's/^/     /'
+              status=1
+            fi
+            if grep -qxE 'SEMVER_(MAJOR|MINOR|PATCH)' <<< "$message"; then
+              echo "::error::Standalone token lines are not allowed in '$subject' - the token belongs inside a changes line so it is never silently ignored"
               status=1
             fi
           done < <(git log --format='%B%x1e' "$base"..HEAD)
