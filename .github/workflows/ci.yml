@@ -23,18 +23,22 @@ jobs:
         run: |
           set -euo pipefail
           base="${{ github.event.pull_request.base.sha }}"
-          pattern='^(feat|fix|chore|docs|test|refactor|perf|ci|build|style)(\([a-z0-9._/-]+\))?!?: .+'
+          format='^(feat|fix|chore|docs|test|refactor|perf|ci|build|style)(\([a-z0-9._/-]+\))?: .+'
           status=0
-          while IFS= read -r subject; do
-            if ! grep -qE "$pattern" <<< "$subject"; then
-              echo "::error::Commit message does not follow the policy: '$subject'"
-              echo "   Required format: <type>(<scope>)?: <subject>"
+          while IFS= read -r -d $'\x1e' message; do
+            subject="$(head -n 1 <<< "$message")"
+            if ! grep -qE "$format" <<< "$subject"; then
+              echo "::error::Subject does not follow '<type>(<scope>)?: <subject>': '$subject'"
               echo "   Allowed types: feat fix chore docs test refactor perf ci build style"
-              echo "   Version mapping: BREAKING CHANGE or '!' -> SEMVER_MAJOR, feat -> SEMVER_MINOR,"
-              echo "                   fix -> SEMVER_PATCH, all other types -> SEMVER_PATCH"
               status=1
             fi
-          done < <(git log --format='%s' "$base"..HEAD)
+            distinct="$(grep -oE 'SEMVER_(MAJOR|MINOR|PATCH)' <<< "$message" | sort -u | wc -l | tr -d ' ')"
+            if [ "$distinct" -ne 1 ]; then
+              echo "::error::Commit must declare exactly one release token (SEMVER_MAJOR, SEMVER_MINOR or SEMVER_PATCH): '$subject'"
+              echo "   The token names the release bump; the highest token in the release range wins."
+              status=1
+            fi
+          done < <(git log --format='%B%x1e' "$base"..HEAD)
           exit $status
 
   test:

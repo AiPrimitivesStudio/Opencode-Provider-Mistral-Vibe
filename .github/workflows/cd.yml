@@ -48,9 +48,11 @@ jobs:
           # before the first tag exists.
           if [ -n "$latest" ]; then base="${latest#v}"; fi
           if [ "$bump" = "auto" ]; then
-            log="$(git log --format='%s' ${latest:+$latest..}HEAD; git log --format='%b' ${latest:+$latest..}HEAD)"
-            if echo "$log" | grep -qiE 'BREAKING CHANGE|^[a-z]+(\([^)]*\))?!:'; then bump=major
-            elif echo "$log" | grep -qiE '^feat(\([^)]*\))?:'; then bump=minor
+            # Explicit-token policy: the commit declares the bump; the highest
+            # token in the release range wins. No token (direct pushes) -> patch.
+            log="$(git log --format='%B' ${latest:+$latest..}HEAD)"
+            if echo "$log" | grep -q 'SEMVER_MAJOR'; then bump=major
+            elif echo "$log" | grep -q 'SEMVER_MINOR'; then bump=minor
             else bump=patch
             fi
           fi
@@ -66,7 +68,21 @@ jobs:
             echo "NEXT_TAG=v$next"
           } >> "$GITHUB_ENV"
 
+      - name: Guard against a newer push having landed
+        id: guard
+        run: |
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" = "${{ github.sha }}" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            # A newer push already landed; its run releases a range that
+            # includes this commit, so nothing is lost by skipping here.
+            echo "origin/main moved past this sha; a newer run owns the release. Skipping."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Bump package version, tag, push
+        if: steps.guard.outputs.current == 'true'
         run: |
           set -euo pipefail
           npm version "$NEXT_VERSION" --no-git-tag-version --prefix package
@@ -79,6 +95,7 @@ jobs:
           git push origin "$NEXT_TAG"
 
       - name: Create the GitHub release
+        if: steps.guard.outputs.current == 'true'
         run: |
           set -euo pipefail
           gh release create "$NEXT_TAG" \

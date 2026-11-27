@@ -49,30 +49,25 @@ required from contributors - the maintainer runs them before releasing.
 ## Commit messages are the release policy
 
 This repository releases continuously: every merge to `main` cuts a
-[semantic version](https://semver.org/) release, and the release version is
-derived from your commit messages. CI therefore rejects pull requests whose
-commits do not follow the format:
+[semantic version](https://semver.org/) release, and the version bump is
+declared by your commit message. Each commit carries **exactly one** release
+token:
 
-```
-<type>(<scope>)?: <subject>
-```
+| Token in the commit message | Release it cuts |
+|-----------------------------|-----------------|
+| `SEMVER_MAJOR`              | a major release |
+| `SEMVER_MINOR`              | a minor release |
+| `SEMVER_PATCH`              | a patch release |
 
-Allowed types: `feat`, `fix`, `chore`, `docs`, `test`, `refactor`, `perf`,
-`ci`, `build`, `style`.
+Rules:
 
-The mapping to semantic versioning:
-
-| Your commit                                        | Release bump    |
-|---------------------------------------------------|-----------------|
-| `BREAKING CHANGE:` footer, or `<type>!:`          | **SEMVER_MAJOR** |
-| `feat:`                                           | **SEMVER_MINOR** |
-| `fix:`                                            | **SEMVER_PATCH** |
-| any other type from the list above                | **SEMVER_PATCH** |
-
-Notes:
-
+- CI rejects pull requests whose commits do not declare exactly one token.
+- The release takes the **highest** token among the commits being released.
+- Subjects still follow `<type>(<scope>)?: <subject>` with types `feat`,
+  `fix`, `chore`, `docs`, `test`, `refactor`, `perf`, `ci`, `build`, `style` -
+  for readable history only. The type does **not** determine the bump, and
+  `BREAKING CHANGE` footers have no versioning effect: only the token does.
 - Squash-merging is the default, so your PR title becomes the commit message
-  on `main` - write the PR title in the same format.
-- The release pipeline (`cd.yml`) reads exactly this mapping; there is no
-  version file to bump by hand.
-- A short imperative subject line, blank line, then the why.
+  on `main` - put the token in the title or description accordingly.
+- Do not name token values you do not mean inside a commit body; the release
+  scanner reads them literally.
