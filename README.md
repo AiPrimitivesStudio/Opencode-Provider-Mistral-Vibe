@@ -47,6 +47,16 @@ Pin a version by pointing at a tag instead of the branch:
 opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#v0.2.1::path:package"
 ```
 
+Or ride the newest release instead of the branch:
+
+```sh
+opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#latest::path:package"
+```
+
+The `latest` tag moves with every release. A tag install stays on the version
+it resolved until you run `opencode plugin update`; `#main` follows the branch
+instead.
+
 ## How it works
 
 ```mermaid

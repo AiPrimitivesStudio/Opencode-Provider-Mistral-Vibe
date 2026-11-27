@@ -93,6 +93,10 @@ jobs:
           git tag "$NEXT_TAG"
           git push origin main
           git push origin "$NEXT_TAG"
+          # Moving pointer for users who install via #latest::path:package.
+          # Not v-prefixed, so the semver ledger (git tag -l 'v*') ignores it.
+          git tag -f latest
+          git push origin latest --force
 
       - name: Create the GitHub release
         if: steps.guard.outputs.current == 'true'
