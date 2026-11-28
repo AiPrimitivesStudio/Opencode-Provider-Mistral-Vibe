@@ -11,13 +11,7 @@
   "bugs": {
     "url": "https://github.com/AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe/issues"
   },
-  "keywords": [
-    "opencode",
-    "opencode-plugin",
-    "mistral",
-    "vibe",
-    "coding-agent"
-  ],
+  "keywords": ["opencode", "opencode-plugin", "mistral", "vibe", "coding-agent", "model-provider", "llm"],
   "prettier": {
     "semi": false,
     "printWidth": 120
