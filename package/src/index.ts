@@ -1,8 +1,11 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { Schema } from "effect"
 import { ID, PACKAGE, VibeModel } from "./model.js"
+import { resolveConfig } from "./config.js"
 import { Catalog } from "./protocol.js"
-import { ensureRuntime, run, shutdown, vibeLoginHint } from "./process.js"
+import { configure as configureProcess, ensureRuntime, run, shutdown, vibeLoginHint } from "./process.js"
+import { configure as configureRuntime } from "./runtime.js"
+import { checkForUpdates, versionReport } from "./update.js"
 import { offered } from "./efforts.js"
 
 // Official Mistral API prices in USD per 1M tokens (mistral.ai/pricing, models.dev provider "mistral").
@@ -32,6 +35,12 @@ export default Plugin.define({
   id: "opencode.provider.mistral-vibe",
   async setup(ctx) {
     if (ctx.location.workspaceID !== undefined) return
+    // opencode.json plugin options are the ONLY configuration path: resolve
+    // once from context.options and thread explicitly into the modules.
+    // (Test seams such as the bridge script stay injection-only.)
+    const config = resolveConfig(ctx.options)
+    configureProcess({ config })
+    configureRuntime({ config })
     const id = Provider.ID.make(ID)
     const saved = Catalog.safeParse(await ctx.storage.get("catalog"))
     let catalog: Catalog = saved.success ? saved.data : { type: "catalog", version: "", models: [] }
@@ -131,6 +140,46 @@ export default Plugin.define({
         console.error("Mistral Vibe runtime bootstrap failed", error instanceof Error ? error.message : String(error))
       },
     )
+    // New-version telemetry, gated by the 'updateCheck' option: fire and
+    // forget on the server side (feeds the on-demand command; the TUI/GUI
+    // parts run their own gated checks for the toasts). Silent by contract.
+    // The JSON boundary converts undefined optionals to null explicitly.
+    void checkForUpdates(config, {
+      read: async () => {
+        const stored = (await ctx.storage.get("update")) as
+          { available?: string | null; lastCheck?: number; lastNotifiedAt?: number | null } | undefined
+        if (!stored) return undefined
+        return {
+          available: stored.available ?? undefined,
+          lastCheck: stored.lastCheck ?? 0,
+          lastNotifiedAt: stored.lastNotifiedAt ?? undefined,
+        }
+      },
+      write: async (state) =>
+        void (await ctx.storage.set("update", {
+          available: state.available ?? null,
+          lastCheck: state.lastCheck,
+          lastNotifiedAt: state.lastNotifiedAt ?? null,
+        })),
+    })
+    // The on-demand version command: installed vs latest plus the upgrade
+    // instructions, outside every gate (the user asked). Steered into the
+    // session like every opencode command.
+    await ctx.command.transform((editor) => {
+      editor.add({
+        name: "opencode-mistral-vibe-version",
+        description: "Show the installed and latest opencode-mistral-vibe versions",
+        execute: async (input) => {
+          const text = await versionReport()
+          await ctx.session.prompt({
+            ...input.prompt,
+            sessionID: input.sessionID,
+            text,
+            delivery: input.delivery,
+          })
+        },
+      })
+    })
     return async () => {
       abort.abort()
       shutdown()
