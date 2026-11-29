@@ -41,6 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # tags, releases and the generated release pull request
+      pull-requests: write # open and list the generated release pull request
     outputs:
       tagged: ${{ steps.tag.outputs.tagged }}
       tag: ${{ steps.tag.outputs.tag }}
