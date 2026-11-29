@@ -74,8 +74,14 @@ contributors - the maintainer runs them before releasing.
 
 ## Commit message template
 
-This repository releases continuously: every merge to `main` cuts a
-[semantic version](https://semver.org/) release from your commit message.
+This repository releases continuously through **standard pull requests**:
+a merge to `main` makes CD open a generated release pull request (the
+version bump derived from your commit message, reviewed by the same
+checks as any pull request - nothing is ever pushed to `main` outside a
+pull request, and no ruleset bypass exists). Merging that release pull
+request is what tags the [semantic version](https://semver.org/) release
+and cuts the GitHub release. A merge whose changes lines are all
+`SEMVER_NONE` opens no release pull request at all.
 Every commit in a pull request follows this template - CI rejects commits
 that deviate from it:
 
@@ -116,11 +122,16 @@ One line per unit of performed work:
 | `SEMVER_MAJOR`            | a major release     |
 | `SEMVER_MINOR`            | a minor release     |
 | `SEMVER_PATCH`            | a patch release     |
+| `SEMVER_NONE`             | no release at all   |
 
 Rules:
 
 - The commit's bump is the **highest** token among its items; the release
   takes the highest across the commits being released.
+- **`SEMVER_NONE` never bumps anything.** Use it for work that does not
+  affect the published package - pipeline, repository or documentation
+  infrastructure. It is excluded from release notes, and a release range
+  whose changes lines are *all* `SEMVER_NONE` produces no release at all.
 - Tokens **only count inside changes lines** - prose is ignored, and a
   standalone token line is rejected, so intent is never silently dropped.
 - Type prefixes are a readability convention only - the token alone decides
