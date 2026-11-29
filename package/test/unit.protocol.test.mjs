@@ -48,3 +48,27 @@ test("Event discriminates text, error and result payloads", () => {
   assert.equal(result.finish_reason, "stop")
   assert.equal(Event.safeParse({ type: "nonsense" }).success, false)
 })
+
+test("error event carries forwarded rate-limit headers and the request url", () => {
+  const error = Event.parse({
+    type: "error",
+    message: "SDKError: API error occurred: Status 429. Body: {'code': '1300'}",
+    status: 429,
+    headers: { "retry-after": "5", "retry-after-ms": "5000", "x-ratelimit-remaining-req-minute": "0" },
+    url: "https://api.mistral.ai/v1/chat/completions",
+  })
+  assert.equal(error.status, 429)
+  assert.equal(error.headers["retry-after"], "5")
+  assert.equal(error.headers["retry-after-ms"], "5000")
+  assert.equal(error.headers["x-ratelimit-remaining-req-minute"], "0")
+  assert.equal(error.url, "https://api.mistral.ai/v1/chat/completions")
+  // Absent fields stay valid: not every failure comes from an HTTP response.
+  assert.equal(Event.safeParse({ type: "error", message: "boom" }).success, true)
+})
+
+test("error event header values must be strings", () => {
+  assert.equal(
+    Event.safeParse({ type: "error", message: "m", status: 429, headers: { "retry-after": 5 } }).success,
+    false,
+  )
+})
