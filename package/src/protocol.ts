@@ -27,6 +27,11 @@ export const Event = z.discriminatedUnion("type", [
     type: z.literal("error"),
     message: z.string(),
     status: z.number().optional(),
+    // Allowlisted rate-limit response headers (retry-after, x-ratelimit-*,
+    // ...) forwarded by the bridge so OpenCode's retry layer can honor the
+    // provider's own delay. Lowercased names, verbatim string values.
+    headers: z.record(z.string(), z.string()).optional(),
+    url: z.string().optional(),
   }),
   z.object({
     type: z.literal("result"),

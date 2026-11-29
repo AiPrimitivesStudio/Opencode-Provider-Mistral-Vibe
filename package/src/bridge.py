@@ -7,6 +7,7 @@ leave this process. This adapter targets mistral-vibe 3.1.x's Python interfaces.
 import asyncio
 import json
 import os
+import pathlib
 import re
 import sys
 from importlib.metadata import version
@@ -32,12 +33,38 @@ def redact_secrets(text):
     return text
 
 
+_RATE_LIMIT_HEADER_NAMES = ("retry-after", "retry-after-ms", "x-request-id")
+_RATE_LIMIT_HEADER_PREFIXES = ("x-ratelimit-", "ratelimitbysize-")
+
+
+def forwarded_rate_limit_headers(response):
+    """Allowlisted, lowercased response headers OpenCode can act on.
+
+    Only rate-limit semantics cross the wire: OpenCode's own retry layer
+    parses `retry-after`/`retry-after-ms` into its retry schedule and
+    `x-ratelimit-*` into structured limit state. Everything else a
+    response carries (cookies, content metadata) stays in the bridge.
+    Values pass through verbatim; the parsing belongs to the consumer.
+    """
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    forwarded = {}
+    for name, value in headers.items():
+        lower = name.lower()
+        if lower in _RATE_LIMIT_HEADER_NAMES or lower.startswith(_RATE_LIMIT_HEADER_PREFIXES):
+            forwarded[lower] = str(value)
+    return forwarded or None
+
+
 def bridge_error_message(error):
     """Turn an exception into an error event with the real cause, status included.
 
     OpenCode surfaces this text directly in its retry banner, so masking it
     behind a generic "run vibe --setup" hint hides real failures such as 402
-    quota, timeouts or auth errors.
+    quota, timeouts or auth errors. HTTP failures carry the allowlisted
+    response headers (Retry-After on 429 rate limits) and the request URL so
+    OpenCode's retry layer can honor the provider's own delay.
     """
     status = getattr(error, "status_code", None)
     response = getattr(error, "response", None)
@@ -45,8 +72,19 @@ def bridge_error_message(error):
         status = getattr(response, "status_code", None)
     message = redact_secrets(f"{type(error).__name__}: {error}")
     event = {"type": "error", "message": message}
+    # SDKError keeps the whole httpx response on `raw_response` (its own
+    # `status_code` attribute does not exist); some errors expose `.response`.
+    raw_response = getattr(error, "raw_response", None) or response
+    if not isinstance(status, int) and raw_response is not None:
+        status = getattr(raw_response, "status_code", None)
     if isinstance(status, int):
         event["status"] = status
+    headers = forwarded_rate_limit_headers(raw_response)
+    if headers:
+        event["headers"] = headers
+    request_url = getattr(getattr(raw_response, "request", None), "url", None)
+    if isinstance(request_url, str):
+        event["url"] = request_url
     return event
 
 
@@ -407,31 +445,73 @@ def completion_metadata(release):
     }
 
 
-def crash_dump_path():
-    """Best-effort diagnostics file holding the last bridge crash traceback."""
-    import pathlib
+DUMP_FILE_NAME = "opencode-mistral-vibe-errors.log"
+DUMP_MAX_BYTES = 100_000
+DUMP_ROTATIONS = 3
 
-    return pathlib.Path.home().joinpath(".vibe", "bridge-last-error.txt")
+
+def crash_dump_path():
+    """Best-effort diagnostics log holding the bridge's crash records."""
+    return pathlib.Path.home().joinpath(".vibe", DUMP_FILE_NAME)
+
+
+def rotate_dump(path):
+    """Shift rotated copies when the current dump reaches DUMP_MAX_BYTES.
+
+    Size-bounded rotation: the current file moves to .1, .1 to .2 and so on,
+    dropping the oldest at DUMP_ROTATIONS, so a long-running server can never
+    grow the diagnostics footprint past (DUMP_ROTATIONS + 1) * DUMP_MAX_BYTES.
+    Best-effort like every dump operation: rotation failures must never stop
+    the fresh record from being written.
+    """
+    try:
+        if not path.exists() or path.stat().st_size < DUMP_MAX_BYTES:
+            return
+    except OSError:
+        return
+    try:
+        path.with_name(f"{path.name}.{DUMP_ROTATIONS}").unlink(missing_ok=True)
+    except OSError:
+        pass
+    for index in range(DUMP_ROTATIONS - 1, 0, -1):
+        try:
+            path.with_name(f"{path.name}.{index}").replace(path.with_name(f"{path.name}.{index + 1}"))
+        except OSError:
+            pass
+    try:
+        path.replace(path.with_name(f"{path.name}.1"))
+    except OSError:
+        pass
 
 
 def report_crash(error):
-    """Emit the real cause first, then write a REDACTED traceback to disk.
+    """Emit the real cause first, then write a REDACTED record to disk.
 
     The emitted event is what the user sees in OpenCode's retry banner, so it
     must go out even when the diagnostics dump fails (unwritable home, disk
     full). The dump is debug material only: it must never leak credentials
-    embedded in the traceback (AGENTS.md privacy rule).
+    embedded in the traceback (AGENTS.md privacy rule). It records the
+    structured failure fields from bridge_error_message - the real HTTP
+    status (SDKError keeps it on raw_response, not on the exception), the
+    allowlisted rate-limit headers (the Retry-After evidence for a 429)
+    and the request url - into the size-bounded rotating log
+    ~/.vibe/opencode-mistral-vibe-errors.log, so the next real rate limit
+    leaves a complete, self-documenting record.
     """
     import traceback
 
-    emit(bridge_error_message(error))
+    event = bridge_error_message(error)
+    emit(event)
     try:
         path = crash_dump_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            redact_secrets(traceback.format_exc()) + "\nstatus_code=" + str(getattr(error, "status_code", None)),
-            encoding="utf-8",
-        )
+        rotate_dump(path)
+        lines = [redact_secrets(traceback.format_exc()), f"status_code={event.get('status')}"]
+        if event.get("headers"):
+            lines.append("headers=" + json.dumps(event["headers"]))
+        if event.get("url"):
+            lines.append("url=" + event["url"])
+        path.write_text("\n".join(lines), encoding="utf-8")
     except Exception:  # noqa: BLE001 - diagnostics are best-effort; the real error already reached the user
         pass
 

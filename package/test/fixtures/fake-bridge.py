@@ -96,6 +96,22 @@ elif scenario == "schema-invalid":
     send({"type": "catalog", "version": "3.1.3", "models": [{"id": "x", "authenticated": "not-a-boolean"}]})
 elif scenario == "bridge-error":
     send({"type": "error", "message": "boom from fake bridge", "status": 402})
+elif scenario == "bridge-error-headers":
+    send(
+        {
+            "type": "error",
+            "message": "SDKError: API error occurred: Status 429. Body: {'code': '1300'}",
+            "status": 429,
+            "headers": {
+                "retry-after": "5",
+                "retry-after-ms": "5000",
+                "x-ratelimit-remaining-req-minute": "0",
+            },
+            "url": "https://api.mistral.ai/v1/chat/completions",
+        }
+    )
+elif scenario == "bridge-error-no-status":
+    send({"type": "error", "message": "no status in this failure"})
 elif scenario == "unauthenticated-catalog":
     send(dict(CATALOG, source="local", models=[dict(CATALOG["models"][0], authenticated=False)]))
 elif scenario == "data-after-terminal":

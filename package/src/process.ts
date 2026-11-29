@@ -6,6 +6,7 @@ import { delimiter, dirname, join } from "node:path"
 import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { StringDecoder } from "node:string_decoder"
+import { APICallError } from "@ai-sdk/provider"
 import { Event } from "./protocol.js"
 import {
   AUTO_INSTALL,
@@ -244,24 +245,37 @@ export async function run(request: object, emit: (event: Event) => void, signal:
           const event = Event.parse(JSON.parse(line))
           if (terminal) throw new Error("Data after final Vibe response")
           if (event.type === "error") {
-            // Keep the bridge's structured HTTP status (402 quota, 401 auth)
-            // on the error so callers can branch on the real cause.
-            const error = new Error(event.message) as Error & { status?: number }
-            if (event.status !== undefined) error.status = event.status
-            throw error
+            // Structured HTTP failures cross as APICallError so OpenCode's
+            // own classifier sees the real status and response headers:
+            // a 429 with Mistral's Retry-After reaches OpenCode's retry
+            // schedule (which honors it), 401/402 classify as auth/quota.
+            // The request body never rides along (privacy). Failures
+            // without an HTTP status stay plain Errors.
+            throw event.status === undefined
+              ? new Error(event.message)
+              : new APICallError({
+                  message: event.message,
+                  url: event.url ?? "https://api.mistral.ai",
+                  requestBodyValues: undefined,
+                  statusCode: event.status,
+                  responseHeaders: event.headers ?? {},
+                  isRetryable: true,
+                })
           }
           terminal = event.type === "catalog" || event.type === "result"
           emit(event)
         } catch (error) {
           // Schema errors may include response values; do not expose them.
           // The failing field PATH names the real cause without any values.
+          // APICallError rejections pass through: wrapping them would hide
+          // the status/headers OpenCode's retry layer needs to honor.
           const schemaIssues = (error as { issues?: { path: PropertyKey[] }[] }).issues
           const detail =
             error instanceof Error && Array.isArray(schemaIssues) && schemaIssues.length > 0
               ? `schema error at ${schemaIssues[0].path.map(String).join(".")}`
               : `(${error instanceof Error ? error.name : "unknown"})`
           failure =
-            error instanceof Error && error.name === "Error"
+            (error instanceof Error && error.name === "Error") || APICallError.isInstance(error)
               ? error
               : new Error(`Invalid response from the Mistral Vibe bridge (${detail})`)
           stop()
