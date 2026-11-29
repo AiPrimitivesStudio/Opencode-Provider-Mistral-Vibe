@@ -5,6 +5,7 @@ import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { APICallError } from "@ai-sdk/provider"
 
 // run() spawns the bridge resolved by python()/BRIDGE. Point both at the
 // scripted fake bridge so the whole spawn/parse/kill machinery is exercised.
@@ -54,11 +55,42 @@ test("run() streams text and reasoning events before the result", async () => {
   assert.equal(events.at(-1).finish_reason, "stop")
 })
 
-test("run() rejects with the bridge error message and status", async () => {
+test("run() rejects with the bridge error as an APICallError carrying the status", async () => {
   const { emit } = collect()
   await assert.rejects(
     run(generate("bridge-error"), emit, new AbortController().signal),
-    (error) => error.message === "boom from fake bridge" && error.status === 402,
+    (error) => APICallError.isInstance(error) && error.message === "boom from fake bridge" && error.statusCode === 402,
+  )
+})
+
+test("run() rejects a rate-limited call with the forwarded headers on the APICallError", async () => {
+  const { emit } = collect()
+  await assert.rejects(
+    run(generate("bridge-error-headers"), emit, new AbortController().signal),
+    (error) =>
+      APICallError.isInstance(error) &&
+      error.statusCode === 429 &&
+      error.message.includes("Status 429") &&
+      error.responseHeaders["retry-after"] === "5" &&
+      error.responseHeaders["retry-after-ms"] === "5000" &&
+      error.responseHeaders["x-ratelimit-remaining-req-minute"] === "0" &&
+      error.url === "https://api.mistral.ai/v1/chat/completions" &&
+      // Retryability and no request body: OpenCode owns retries, and the
+      // user's prompt must never ride along on the error object (privacy).
+      error.isRetryable === true &&
+      error.requestBodyValues === undefined,
+  )
+})
+
+test("run() rejects an error event without status as a plain Error", async () => {
+  const { emit } = collect()
+  await assert.rejects(
+    run(generate("bridge-error-no-status"), emit, new AbortController().signal),
+    (error) =>
+      error instanceof Error &&
+      !APICallError.isInstance(error) &&
+      error.name === "Error" &&
+      error.message === "no status in this failure",
   )
 })
 

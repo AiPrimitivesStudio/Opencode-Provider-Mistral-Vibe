@@ -225,6 +225,31 @@ means the machine is offline; "network reachable" in the same message means
 the login store needs attention. Re-login always runs through the runtime
 actually serving requests (the no-credential message names the exact binary).
 
+#### Rate limits (429)
+
+OpenCode owns retries, and the bridge cooperates with it: on a `429` the
+bridge forwards Mistral's own `Retry-After` / `retry-after-ms` and
+`x-ratelimit-*` response headers, so OpenCode's retry schedule waits at
+least the delay Mistral asked for instead of guessing. Mistral's
+capacity errors (codes `3505`/`3801`, not your rate limit) are also
+reported with their status and retry later. A `429` whose rate-limit
+headers say the model's per-minute limit is `0` is not something any
+retry can fix - that model is capped by the plan, so pick a different
+model or plan.
+
+#### The bridge diagnostics log
+
+When the bridge itself fails, it appends a redacted record to
+`~/.vibe/opencode-mistral-vibe-errors.log` (rotating: at ~100 KB the
+file shifts to `.1`, `.2`, `.3` and the oldest is dropped, so the
+footprint stays bounded). Each record holds the traceback, the real
+HTTP status, the allowlisted rate-limit response headers and the
+request URL - enough to see exactly what Mistral returned without any
+credential material. The file is yours to delete at any time; the
+plugin never reads it back. (Earlier releases wrote a single
+`~/.vibe/bridge-last-error.txt` instead; if you still have one, it can
+be removed.)
+
 ### Development and tests
 
 The installable package lives in `package/` (that is what

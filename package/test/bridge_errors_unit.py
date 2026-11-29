@@ -93,7 +93,7 @@ def main():
         raise RuntimeError("real bridge failure")
     except RuntimeError as error:
         # A file used as a directory parent: every mkdir/write below it fails.
-        bridge.crash_dump_path = lambda: pathlib.Path(blocker.name) / "nested" / "bridge-last-error.txt"
+        bridge.crash_dump_path = lambda: pathlib.Path(blocker.name) / "nested" / "opencode-mistral-vibe-errors.log"
         try:
             with contextlib.redirect_stdout(captured):
                 bridge.report_crash(error)  # must not raise despite the unwritable dump location
@@ -106,7 +106,7 @@ def main():
     check("crash path emits the real error when the dump fails", "real bridge failure" in emitted, emitted)
 
     dump_dir = tempfile.mkdtemp()
-    dump_path = pathlib.Path(dump_dir) / "bridge-last-error.txt"
+    dump_path = pathlib.Path(dump_dir) / "opencode-mistral-vibe-errors.log"
     captured = io.StringIO()
     try:
         raise RuntimeError("auth failed for key mstrl_SecretKey_123 header Bearer abc.def.ghi")
@@ -194,6 +194,204 @@ def main():
         "oidc_with_diagnosis passes success through untouched",
         _asyncio.run(bridge.oidc_with_diagnosis(_oidc_ok(), "https://x.example")) == 42,
     )
+
+    # 12. Rate-limit response headers must cross the wire so OpenCode can
+    #     honor Mistral's Retry-After: allowlisted names only, lowercased,
+    #     with the request URL. Nothing else from the response crosses -
+    #     response headers can carry values (cookies, content metadata)
+    #     that have no business leaving the bridge.
+
+    class _FakeRequest:
+        url = "https://api.mistral.ai/v1/chat/completions"
+
+    class _FakeResponse:
+        status_code = 429
+        request = _FakeRequest()
+        headers = {
+            "Retry-After": "5",
+            "retry-after-ms": "5000",
+            "x-ratelimit-limit-req-minute": "60",
+            "X-Ratelimit-Remaining-req-minute": "0",
+            "ratelimitbysize-remaining": "12",
+            "x-request-id": "req-abc",
+            "Set-Cookie": "secret-cookie",
+            "Content-Type": "application/json",
+        }
+
+    class _SdkLikeError(Exception):
+        raw_response = _FakeResponse()
+
+        def __str__(self):
+            return "API error occurred: Status 429. Body: {'code': '1300'}"
+
+    result = bridge.bridge_error_message(_SdkLikeError())
+    check("429 status still passes through", result.get("status") == 429, result)
+    check("message keeps the real error", "Status 429" in result["message"], result)
+    forwarded = result.get("headers")
+    check("retry-after forwarded lowercased", forwarded.get("retry-after") == "5", forwarded)
+    check("retry-after-ms forwarded", forwarded.get("retry-after-ms") == "5000", forwarded)
+    check(
+        "x-ratelimit headers forwarded lowercased",
+        forwarded.get("x-ratelimit-limit-req-minute") == "60"
+        and forwarded.get("x-ratelimit-remaining-req-minute") == "0",
+        forwarded,
+    )
+    check("ratelimitbysize headers forwarded", forwarded.get("ratelimitbysize-remaining") == "12", forwarded)
+    check("request id forwarded", forwarded.get("x-request-id") == "req-abc", forwarded)
+    check(
+        "non-allowlisted headers never cross the wire",
+        "set-cookie" not in forwarded and "content-type" not in forwarded,
+        forwarded,
+    )
+    check("request url passes through", result.get("url") == "https://api.mistral.ai/v1/chat/completions", result)
+
+    class _SecondsOnlyResponse:
+        status_code = 429
+        request = _FakeRequest()
+        headers = {"Retry-After": "7"}
+
+    class _SecondsOnlyError(Exception):
+        raw_response = _SecondsOnlyResponse()
+
+        def __str__(self):
+            return "limited"
+
+    result = bridge.bridge_error_message(_SecondsOnlyError())
+    check(
+        "seconds-only retry-after forwarded verbatim (no pre-parsing)",
+        result.get("headers") == {"retry-after": "7"},
+        result,
+    )
+
+    result = bridge.bridge_error_message(Exception("no response on me"))
+    check("errors without a response carry no headers", "headers" not in result, result)
+    check("errors without a response carry no url", "url" not in result, result)
+
+    # 13. A real 429 must leave a complete record on disk: the crash dump
+    #     (opencode-mistral-vibe-errors.log) is the passive T5 witness. It must record
+    #     the REAL http status (SDKError keeps it on raw_response, not on
+    #     the exception), the allowlisted rate-limit headers (Retry-After
+    #     evidence) and the request url - never other response headers.
+    dump_429 = pathlib.Path(dump_dir) / "bridge-429.txt"
+    captured_429 = io.StringIO()
+    try:
+        raise _SdkLikeError()
+    except _SdkLikeError as error:
+        bridge.crash_dump_path = lambda: dump_429
+        try:
+            with contextlib.redirect_stdout(captured_429):
+                bridge.report_crash(error)  # must not raise despite the unwritable dump location
+        finally:
+            if original_dump is None:
+                del bridge.crash_dump_path
+            else:
+                bridge.crash_dump_path = original_dump
+    text_429 = dump_429.read_text(encoding="utf-8")
+    check("crash dump records the real http status", "status_code=429" in text_429, text_429)
+    check(
+        "crash dump records forwarded rate-limit headers",
+        "retry-after" in text_429 and "x-ratelimit-remaining-req-minute" in text_429,
+        text_429,
+    )
+    check("crash dump keeps the request id", "x-request-id" in text_429, text_429)
+    check(
+        "crash dump never records non-allowlisted headers",
+        "set-cookie" not in text_429 and "content-type" not in text_429,
+        text_429,
+    )
+    check("crash dump records the request url", "url=https://api.mistral.ai/v1/chat/completions" in text_429, text_429)
+    emitted_429 = captured_429.getvalue()
+    check(
+        "crash path emits the error event with the forwarded headers",
+        '"retry-after"' in emitted_429 and '"status":429' in emitted_429.replace(" ", ""),
+        emitted_429,
+    )
+
+    # 14. The diagnostics dump is a plugin-prefixed, size-bounded rotating
+    #     log. The name must carry the plugin prefix so the file is visibly
+    #     ours inside the shared ~/.vibe store (not the vibe CLI's own
+    #     artifact), and rotation must keep the total footprint bounded:
+    #     when the current file reaches DUMP_MAX_BYTES it shifts to .1 and
+    #     every rotation drops the oldest copy at DUMP_ROTATIONS.
+    dump_name = bridge.crash_dump_path().name
+    check("dump name carries the plugin prefix", dump_name == "opencode-mistral-vibe-errors.log", dump_name)
+    check(
+        "dump lives in the shared ~/.vibe store",
+        bridge.crash_dump_path().parent.name == ".vibe",
+        bridge.crash_dump_path(),
+    )
+
+    rot_dir = tempfile.mkdtemp()
+    rot_path = pathlib.Path(rot_dir) / "opencode-mistral-vibe-errors.log"
+    original_max = bridge.DUMP_MAX_BYTES
+    original_rotations = bridge.DUMP_ROTATIONS
+    original_path_fn = bridge.crash_dump_path
+    bridge.DUMP_MAX_BYTES = 100
+    bridge.DUMP_ROTATIONS = 3
+    bridge.crash_dump_path = lambda: rot_path
+    try:
+        # Round 1: current file already oversized, with .1/.2 rotated copies
+        # in place. The write must rotate, not append.
+        rot_path.write_text("x" * 150, encoding="utf-8")
+        rot_path.with_name(rot_path.name + ".1").write_text("old-1", encoding="utf-8")
+        rot_path.with_name(rot_path.name + ".2").write_text("old-2", encoding="utf-8")
+        try:
+            raise RuntimeError("rotation probe one")
+        except RuntimeError as error:
+            with contextlib.redirect_stdout(io.StringIO()):
+                bridge.report_crash(error)
+        check(
+            "fresh record goes to the current file",
+            "rotation probe one" in rot_path.read_text(encoding="utf-8"),
+            rot_path,
+        )
+        check(
+            "oversized current file rotated to .1",
+            rot_path.with_name(rot_path.name + ".1").read_text(encoding="utf-8") == "x" * 150,
+            rot_path.with_name(rot_path.name + ".1"),
+        )
+        check(
+            "rotation shifts .1 to .2",
+            rot_path.with_name(rot_path.name + ".2").read_text(encoding="utf-8") == "old-1",
+            rot_path.with_name(rot_path.name + ".2"),
+        )
+        check(
+            "rotation shifts .2 to .3",
+            rot_path.with_name(rot_path.name + ".3").read_text(encoding="utf-8") == "old-2",
+            rot_path.with_name(rot_path.name + ".3"),
+        )
+
+        # Round 2: another oversized record rotates again and DROPS the
+        # oldest copy - the footprint can never grow past the cap.
+        rot_path.write_text("y" * 150, encoding="utf-8")
+        try:
+            raise RuntimeError("rotation probe two")
+        except RuntimeError as error:
+            with contextlib.redirect_stdout(io.StringIO()):
+                bridge.report_crash(error)
+        remaining = sorted(path.name for path in pathlib.Path(rot_dir).iterdir())
+        check("rotation keeps the footprint bounded", len(remaining) == 4, remaining)
+        check(
+            "rotation drops the oldest copy",
+            all("old-2" not in path.read_text(encoding="utf-8") for path in pathlib.Path(rot_dir).iterdir()),
+            remaining,
+        )
+        check(
+            "oldest survivors shift down",
+            rot_path.with_name(rot_path.name + ".3").read_text(encoding="utf-8") == "old-1"
+            and rot_path.with_name(rot_path.name + ".1").read_text(encoding="utf-8") == "y" * 150,
+            remaining,
+        )
+        check(
+            "second fresh record written to the current file",
+            "rotation probe two" in rot_path.read_text(encoding="utf-8"),
+            rot_path,
+        )
+    finally:
+        bridge.DUMP_MAX_BYTES = original_max
+        bridge.DUMP_ROTATIONS = original_rotations
+        bridge.crash_dump_path = original_path_fn
+        __import__("shutil").rmtree(rot_dir, ignore_errors=True)
 
     if failures:
         print(f"FAILED: {len(failures)}")
