@@ -4,7 +4,18 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { environment, python, resolvePython, vibeLoginHint } from "../src/process.ts"
+import { resolveConfig } from "../src/config.ts"
+import { vibePython } from "./helpers.mjs"
+import { configure, environment, python, resolvePython, vibeLoginHint } from "../src/process.ts"
+import { configure as configureRuntime } from "../src/runtime.ts"
+
+// Each test file runs in its own process: configure the interpreter
+// explicitly instead of relying on ambient environment.
+configure({ config: resolveConfig({ python: vibePython() }) })
+const baseline = () => {
+  configure({ config: resolveConfig({ python: vibePython() }) })
+  configureRuntime({ base: undefined })
+}
 
 // The bridge must authenticate against the Vibe plan via the OIDC credential.
 // These tests pin the environment the plugin injects into every Python child,
@@ -66,14 +77,12 @@ const binDir = process.platform === "win32" ? "Scripts" : "bin"
 const exeName = process.platform === "win32" ? "python.exe" : "python"
 const vibeName = process.platform === "win32" ? "vibe.exe" : "vibe"
 
-test("resolvePython() honors the OPENCODE_VIBE_PYTHON override without discovery", async () => {
-  const previous = process.env.OPENCODE_VIBE_PYTHON
-  process.env.OPENCODE_VIBE_PYTHON = "X:/override/python.exe"
+test("resolvePython() honors the python option without discovery", async () => {
+  configure({ config: resolveConfig({ python: "X:/override/python.exe" }) })
   try {
     assert.equal(await resolvePython(), "X:/override/python.exe")
   } finally {
-    if (previous === undefined) delete process.env.OPENCODE_VIBE_PYTHON
-    else process.env.OPENCODE_VIBE_PYTHON = previous
+    baseline()
   }
 })
 
@@ -83,17 +92,13 @@ test("resolvePython() uses the plugin-managed runtime when it exists", async () 
   mkdirSync(join(dir, binDir), { recursive: true })
   writeFileSync(join(dir, binDir, exeName), "")
   writeFileSync(join(dir, "opencode-runtime.json"), JSON.stringify({ version: "3.1.3" }))
-  const previousBase = process.env.OPENCODE_VIBE_RUNTIME_DIR
-  const previousPython = process.env.OPENCODE_VIBE_PYTHON
-  delete process.env.OPENCODE_VIBE_PYTHON
-  process.env.OPENCODE_VIBE_RUNTIME_DIR = root
+  configure({ config: resolveConfig({}) })
+  configureRuntime({ base: root })
   try {
     assert.equal(await resolvePython(), join(dir, binDir, exeName))
     assert.equal(vibeLoginHint(), `"${join(dir, binDir, vibeName)}" --setup`)
   } finally {
-    if (previousBase === undefined) delete process.env.OPENCODE_VIBE_RUNTIME_DIR
-    else process.env.OPENCODE_VIBE_RUNTIME_DIR = previousBase
-    if (previousPython !== undefined) process.env.OPENCODE_VIBE_PYTHON = previousPython
+    baseline()
     rmSync(root, { recursive: true, force: true })
   }
 })
@@ -116,21 +121,13 @@ test("resolvePython() resolves the discovered compatible runtime", async () => {
   // exact same resolver.
   const realDir = dirname(await realpath(launcher))
   const realSibling = join(realDir, process.platform === "win32" ? "python.exe" : "python")
-  const previousPath = process.env.OPENCODE_VIBE_PATH
-  const previousPython = process.env.OPENCODE_VIBE_PYTHON
-  const previousBase = process.env.OPENCODE_VIBE_RUNTIME_DIR
-  delete process.env.OPENCODE_VIBE_PYTHON
-  process.env.OPENCODE_VIBE_PATH = launcher
-  process.env.OPENCODE_VIBE_RUNTIME_DIR = join(dir, "runtime")
+  configure({ config: resolveConfig({ vibePath: launcher }) })
+  configureRuntime({ base: join(dir, "runtime") })
   _setProbedVersion(realSibling, "3.1.2")
   try {
     assert.equal(await resolvePython(), realSibling, "a compatible discovery must be used as-is")
   } finally {
-    if (previousPath === undefined) delete process.env.OPENCODE_VIBE_PATH
-    else process.env.OPENCODE_VIBE_PATH = previousPath
-    if (previousPython !== undefined) process.env.OPENCODE_VIBE_PYTHON = previousPython
-    if (previousBase === undefined) delete process.env.OPENCODE_VIBE_RUNTIME_DIR
-    else process.env.OPENCODE_VIBE_RUNTIME_DIR = previousBase
+    baseline()
     rmSync(dir, { recursive: true, force: true })
   }
 })
