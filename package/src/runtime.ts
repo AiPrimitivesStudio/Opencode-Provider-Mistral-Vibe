@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process"
-import { existsSync, statSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { homedir } from "node:os"
+import { resolveConfig, type ResolvedConfig } from "./config.js"
 
 // The bridge speaks mistral-vibe 3.1.x internal Python interfaces only; the
 // bootstrap exists so users never have to install the right runtime by hand
@@ -12,11 +13,31 @@ const COMPATIBLE_PREFIX = "3.1."
 export const MARKER = "opencode-runtime.json"
 const LOCK_MAX_AGE_MS = 15 * 60 * 1000
 const LOCK_WAIT_MS = 10 * 60 * 1000
-const LOCK_POLL_MS = () => Number(process.env.OPENCODE_VIBE_LOCK_POLL_MS) || 2000
-export const AUTO_INSTALL = process.env.OPENCODE_VIBE_AUTO_INSTALL !== "0"
 
-export const runtimeBase = () =>
-  process.env.OPENCODE_VIBE_RUNTIME_DIR ?? join(homedir(), ".config", "opencode", "mistral-vibe-runtime")
+export interface RuntimeSettings {
+  /** Plugin options resolved from opencode.json (uv/basePython/autoInstall). */
+  config: ResolvedConfig
+  /** Test seam: relocate the managed runtime for hermetic tests. */
+  base?: string | undefined
+  /** Test seam: scripted installer (argv: <dir> <version>). */
+  installer?: string | undefined
+  /** Test seam: lock-poll interval while waiting for a peer install. */
+  lockPollMs: number
+}
+
+const settings: RuntimeSettings = {
+  config: resolveConfig(undefined),
+  base: undefined,
+  installer: undefined,
+  lockPollMs: 2000,
+}
+
+/** Apply configuration from setup(context.options); tests inject seams here. */
+export function configure(update: Partial<RuntimeSettings>) {
+  Object.assign(settings, update)
+}
+
+export const runtimeBase = () => settings.base ?? join(homedir(), ".config", "opencode", "mistral-vibe-runtime")
 
 const binDir = process.platform === "win32" ? "Scripts" : "bin"
 const pythonName = process.platform === "win32" ? "python.exe" : "python"
@@ -54,6 +75,27 @@ export interface ResolveOptions {
   allowInstall?: boolean
 }
 
+/** An existing managed runtime from a different major line, if any. */
+function foreignMajorRuntime(base: string): string | undefined {
+  const pinnedMajor = REQUIRED_VIBE_VERSION.split(".")[0]
+  let entries: string[]
+  try {
+    entries = readdirSync(base)
+  } catch {
+    return undefined
+  }
+  for (const entry of entries) {
+    if (entry === REQUIRED_VIBE_VERSION || !/^\d+\.\d+\.\d+$/.test(entry)) continue
+    try {
+      const marker = JSON.parse(readFileSync(join(base, entry, MARKER), "utf8")) as { version?: string }
+      if (typeof marker.version === "string" && marker.version.split(".")[0] !== pinnedMajor) return marker.version
+    } catch {
+      continue
+    }
+  }
+  return undefined
+}
+
 export async function resolveRuntimePython(options: ResolveOptions): Promise<string> {
   if (options.override) return options.override
   const base = options.base ?? runtimeBase()
@@ -72,7 +114,18 @@ export async function resolveRuntimePython(options: ResolveOptions): Promise<str
     throw new Error(
       `No compatible Mistral Vibe runtime found${found ? `: ${found}` : ""}. ` +
         `This integration needs mistral-vibe ${REQUIRED_VIBE_VERSION} (3.1.x). ` +
-        `Set OPENCODE_VIBE_PYTHON to a compatible interpreter or re-enable the automatic install (OPENCODE_VIBE_AUTO_INSTALL).`,
+        "Set the 'python' option to a compatible interpreter, or enable the 'autoInstall' option, in your opencode.json plugin options.",
+    )
+  }
+  // Major boundary: an existing managed runtime from a different major line
+  // is a breaking change - the automatic install must not decide it. Patch
+  // and minor pins install automatically; a major crossing refuses loudly.
+  const foreign = foreignMajorRuntime(base)
+  if (foreign) {
+    throw new Error(
+      `Refusing to auto-install mistral-vibe ${REQUIRED_VIBE_VERSION}: this configuration already manages ` +
+        `mistral-vibe ${foreign}, and switching major versions is a breaking change the automatic install must not decide. ` +
+        `Remove ${join(base, foreign)} (or set the 'python' option to a compatible interpreter) and retry.`,
     )
   }
   await options.install(join(base, REQUIRED_VIBE_VERSION))
@@ -124,8 +177,8 @@ function run(command: string, args: string[], what: string): Promise<void> {
   })
 }
 
-const uvCommand = () => process.env.OPENCODE_VIBE_UV ?? "uv"
-const basePython = () => process.env.OPENCODE_VIBE_BASE_PYTHON ?? (process.platform === "win32" ? "py" : "python3")
+const uvCommand = () => settings.config.uv ?? "uv"
+const basePython = () => settings.config.basePython ?? (process.platform === "win32" ? "py" : "python3")
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -147,7 +200,7 @@ export async function installRuntime(dir: string): Promise<"installed" | "waited
     if (age < LOCK_MAX_AGE_MS) {
       const deadline = Date.now() + LOCK_WAIT_MS
       while (Date.now() < deadline) {
-        await sleep(LOCK_POLL_MS())
+        await sleep(settings.lockPollMs)
         if (managedRuntime(base)) return "waited"
       }
       throw new Error(
@@ -160,7 +213,7 @@ export async function installRuntime(dir: string): Promise<"installed" | "waited
   const tmp = `${dir}.tmp-${process.pid}`
   try {
     await rm(tmp, { recursive: true, force: true })
-    const seam = process.env.OPENCODE_VIBE_INSTALLER
+    const seam = settings.installer
     if (seam) {
       await run(process.execPath, [seam, tmp, REQUIRED_VIBE_VERSION], "Mistral Vibe runtime install")
     } else if (

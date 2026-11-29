@@ -1,11 +1,11 @@
-import assert from "node:assert/strict"
+﻿import assert from "node:assert/strict"
 import { test } from "node:test"
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const { isCompatible, resolveRuntimePython, installRuntime, runtimeBase, REQUIRED_VIBE_VERSION, MARKER } =
+const { isCompatible, resolveRuntimePython, installRuntime, runtimeBase, REQUIRED_VIBE_VERSION, MARKER, configure } =
   await import("../src/runtime.ts")
 
 const bin = process.platform === "win32" ? "Scripts" : "bin"
@@ -109,14 +109,14 @@ test("resolveRuntimePython: without install rights the error names the found ver
       allowInstall: false,
       base: base(),
     }),
-    (error) => /3\.2\.0/.test(error.message) && /OPENCODE_VIBE_PYTHON/.test(error.message),
+    (error) => /3\.2\.0/.test(error.message) && /'python' option/.test(error.message),
   )
 })
 
 test("resolveRuntimePython: no discovery, no install rights -> actionable error", async () => {
   await assert.rejects(
     resolveRuntimePython({ allowInstall: false, base: base() }),
-    (error) => /OPENCODE_VIBE_PYTHON/.test(error.message) && /mistral-vibe 3\.1\.3/.test(error.message),
+    (error) => /'python' option/.test(error.message) && /mistral-vibe 3\.1\.3/.test(error.message),
   )
 })
 
@@ -136,8 +136,7 @@ test("resolveRuntimePython: an install failure propagates with its real cause", 
 test("installRuntime: installs via the seam, writes marker + interpreter, repeat is atomic", async () => {
   const root = base()
   const dir = join(root, REQUIRED_VIBE_VERSION)
-  const previous = process.env.OPENCODE_VIBE_INSTALLER
-  process.env.OPENCODE_VIBE_INSTALLER = fixture("runtime-installer.mjs")
+  configure({ installer: fixture("runtime-installer.mjs") })
   try {
     await installRuntime(dir)
     assert.ok(existsSync(pyIn(dir)), "the managed interpreter must exist")
@@ -147,7 +146,7 @@ test("installRuntime: installs via the seam, writes marker + interpreter, repeat
     await installRuntime(dir) // replace-in-place must also work
     assert.ok(existsSync(pyIn(dir)))
   } finally {
-    process.env.OPENCODE_VIBE_INSTALLER = previous
+    configure({ installer: undefined })
     rmSync(root, { recursive: true, force: true })
   }
 })
@@ -155,15 +154,14 @@ test("installRuntime: installs via the seam, writes marker + interpreter, repeat
 test("installRuntime: a failing installer surfaces stderr and cleans the temp dir", async () => {
   const root = base()
   const dir = join(root, REQUIRED_VIBE_VERSION)
-  const previous = process.env.OPENCODE_VIBE_INSTALLER
-  process.env.OPENCODE_VIBE_INSTALLER = fixture("runtime-installer-fail.mjs")
+  configure({ installer: fixture("runtime-installer-fail.mjs") })
   try {
     await assert.rejects(installRuntime(dir), (error) =>
       /installer exploded: simulated network failure/.test(error.message),
     )
     assert.ok(!existsSync(`${dir}.tmp-${process.pid}`), "the temp dir must be cleaned up")
   } finally {
-    process.env.OPENCODE_VIBE_INSTALLER = previous
+    configure({ installer: undefined })
     rmSync(root, { recursive: true, force: true })
   }
 })
@@ -173,10 +171,7 @@ test("installRuntime: a fresh cross-process lock waits for the peer to finish", 
   const dir = join(root, REQUIRED_VIBE_VERSION)
   mkdirSync(root, { recursive: true })
   writeFileSync(join(root, "bootstrap.lock"), "99999") // fresh lock from a "peer"
-  const previousPoll = process.env.OPENCODE_VIBE_LOCK_POLL_MS
-  const previousInstaller = process.env.OPENCODE_VIBE_INSTALLER
-  process.env.OPENCODE_VIBE_LOCK_POLL_MS = "25"
-  process.env.OPENCODE_VIBE_INSTALLER = fixture("runtime-installer.mjs")
+  configure({ lockPollMs: 25, installer: fixture("runtime-installer.mjs") })
   try {
     const started = installRuntime(dir)
     // The peer "finishes" its install shortly after we start waiting.
@@ -184,8 +179,7 @@ test("installRuntime: a fresh cross-process lock waits for the peer to finish", 
     makeManaged(dir)
     assert.equal(await started, "waited")
   } finally {
-    process.env.OPENCODE_VIBE_LOCK_POLL_MS = previousPoll
-    process.env.OPENCODE_VIBE_INSTALLER = previousInstaller
+    configure({ lockPollMs: 2000, installer: undefined })
     rmSync(root, { recursive: true, force: true })
   }
 })
@@ -198,13 +192,12 @@ test("installRuntime: a stale lock is taken over", async () => {
   writeFileSync(lock, "99999")
   const stale = new Date(Date.now() - 24 * 60 * 60 * 1000)
   utimesSync(lock, stale, stale)
-  const previous = process.env.OPENCODE_VIBE_INSTALLER
-  process.env.OPENCODE_VIBE_INSTALLER = fixture("runtime-installer.mjs")
+  configure({ installer: fixture("runtime-installer.mjs") })
   try {
     assert.equal(await installRuntime(dir), "installed")
     assert.ok(existsSync(pyIn(dir)))
   } finally {
-    process.env.OPENCODE_VIBE_INSTALLER = previous
+    configure({ installer: undefined })
     rmSync(root, { recursive: true, force: true })
   }
 })
@@ -217,13 +210,68 @@ function readFileSyncUtf8(path) {
   return readFileSync(path, "utf8")
 }
 
-test("runtimeBase honors OPENCODE_VIBE_RUNTIME_DIR", () => {
-  const previous = process.env.OPENCODE_VIBE_RUNTIME_DIR
-  process.env.OPENCODE_VIBE_RUNTIME_DIR = "X:/custom/runtime-root"
+test("runtimeBase honors the configured base (test seam)", () => {
+  configure({ base: "X:/custom/runtime-root" })
   try {
     assert.equal(runtimeBase(), "X:/custom/runtime-root")
   } finally {
-    if (previous === undefined) delete process.env.OPENCODE_VIBE_RUNTIME_DIR
-    else process.env.OPENCODE_VIBE_RUNTIME_DIR = previous
+    configure({ base: undefined })
+  }
+})
+
+function makeRuntime(dir, version) {
+  mkdirSync(join(dir, bin), { recursive: true })
+  writeFileSync(pyIn(dir), "")
+  writeFileSync(join(dir, MARKER), JSON.stringify({ version }))
+}
+
+test("resolveRuntimePython: auto-install proceeds alongside a same-major runtime", async () => {
+  const root = base()
+  makeRuntime(join(root, "3.1.2"), "3.1.2") // an older patch line of the same major
+  let installDir = ""
+  try {
+    const python = await resolveRuntimePython({
+      discover: () => Promise.resolve("/users/own/python"),
+      probe: () => Promise.resolve("3.2.0"),
+      install: (dir) => {
+        installDir = dir
+        makeManaged(dir)
+        return Promise.resolve()
+      },
+      allowInstall: true,
+      base: root,
+    })
+    assert.equal(installDir, join(root, REQUIRED_VIBE_VERSION))
+    assert.equal(python, pyIn(join(root, REQUIRED_VIBE_VERSION)))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("resolveRuntimePython: an existing runtime from a different major refuses the auto-install loudly", async () => {
+  const root = base()
+  makeRuntime(join(root, "4.0.0"), "4.0.0") // a foreign major line under the same managed base
+  let installed = 0
+  try {
+    await assert.rejects(
+      resolveRuntimePython({
+        discover: () => Promise.resolve("/users/own/python"),
+        probe: () => Promise.resolve("3.2.0"),
+        install: () => {
+          installed++
+          return Promise.resolve()
+        },
+        allowInstall: true,
+        base: root,
+      }),
+      (error) =>
+        /Refusing to auto-install/.test(error.message) &&
+        error.message.includes("4.0.0") &&
+        error.message.includes(REQUIRED_VIBE_VERSION),
+      "the refusal must name both the foreign and the pinned versions",
+    )
+    assert.equal(installed, 0, "nothing may be installed on a major crossing")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

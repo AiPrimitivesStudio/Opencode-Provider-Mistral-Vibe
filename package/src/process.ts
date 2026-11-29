@@ -7,9 +7,9 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { StringDecoder } from "node:string_decoder"
 import { APICallError } from "@ai-sdk/provider"
+import { resolveConfig, type ResolvedConfig } from "./config.js"
 import { Event } from "./protocol.js"
 import {
-  AUTO_INSTALL,
   installRuntime,
   managedRuntime,
   probeVersion,
@@ -18,10 +18,28 @@ import {
   vibeNextTo,
 } from "./runtime.js"
 
+export interface ProcessSettings {
+  /** Plugin options resolved from opencode.json (setup(context.options)). */
+  config: ResolvedConfig
+  /** The bridge script every spawn runs; the test suite substitutes a scripted one. */
+  bridge: string
+}
+
+const settings: ProcessSettings = {
+  config: resolveConfig(undefined),
+  bridge: fileURLToPath(new URL("./bridge.py", import.meta.url)),
+}
+
+/** Apply configuration from setup(context.options); tests inject seams here. */
+export function configure(update: Partial<ProcessSettings>) {
+  Object.assign(settings, update)
+}
+
 export async function python() {
-  if (process.env.OPENCODE_VIBE_PYTHON) return process.env.OPENCODE_VIBE_PYTHON
-  const paths = process.env.OPENCODE_VIBE_PATH
-    ? [process.env.OPENCODE_VIBE_PATH]
+  const { config } = settings
+  if (config.python) return config.python
+  const paths = config.vibePath
+    ? [config.vibePath]
     : [
         ...(process.env.PATH ?? "").split(delimiter).map((path) => join(path, "vibe")),
         join(homedir(), ".local/bin/vibe"),
@@ -51,14 +69,12 @@ export async function python() {
     if (line?.startsWith("#!/") && !line.includes(" ")) return line.slice(2)
   }
   throw new Error(
-    "Mistral Vibe's Python environment was not found. Install with uv tool install mistral-vibe==3.1.3, or set OPENCODE_VIBE_PYTHON.",
+    "Mistral Vibe's Python environment was not found. Install with uv tool install mistral-vibe==3.1.3, or set the 'python' option in your opencode.json plugin options.",
   )
 }
 
-// OPENCODE_VIBE_BRIDGE lets the test suite substitute a scripted bridge process.
-const BRIDGE = process.env.OPENCODE_VIBE_BRIDGE ?? fileURLToPath(new URL("./bridge.py", import.meta.url))
-// Set OPENCODE_VIBE_PREWARM=0 to go back to one cold Python process per request.
-const PREWARM = process.env.OPENCODE_VIBE_PREWARM !== "0"
+// A prewarmed worker keeps the environment it was started with; set the
+// 'prewarm' option to false to go back to one cold Python process per request.
 const WARM_IDLE_MS = 10 * 60 * 1000
 // Protocol guard: a single NDJSON line larger than this is not a real bridge
 // event (runaway output, memory corruption) and must fail loudly, not be read.
@@ -102,9 +118,9 @@ function discard() {
 }
 
 function prewarm(executable: string) {
-  if (!PREWARM || warm) return
+  if (!settings.config.prewarm || warm) return
   try {
-    const child = spawn(executable, ["-u", BRIDGE, "--warm"], {
+    const child = spawn(executable, ["-u", settings.bridge, "--warm"], {
       stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,
       env: JSON.parse(environment()),
@@ -128,7 +144,7 @@ function prewarm(executable: string) {
 // Only model requests are worth a standby worker; a catalog probe alone is not.
 function acquire(executable: string, standby: boolean): Worker {
   if (
-    PREWARM &&
+    settings.config.prewarm &&
     warm &&
     warm.executable === executable &&
     warm.env === environment() &&
@@ -144,7 +160,7 @@ function acquire(executable: string, standby: boolean): Worker {
     return child
   }
   discard()
-  const child = spawn(executable, ["-u", BRIDGE], {
+  const child = spawn(executable, ["-u", settings.bridge], {
     stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
     env: JSON.parse(environment()),
@@ -167,7 +183,7 @@ export const shutdown = discard
  */
 export async function resolvePython(): Promise<string> {
   return resolveRuntimePython({
-    override: process.env.OPENCODE_VIBE_PYTHON,
+    override: settings.config.python,
     discover: () => python(),
     probe: probeVersion,
     install: (dir) => installRuntime(dir).then(() => undefined),
@@ -188,12 +204,12 @@ export function ensureRuntime(): Promise<{ python: string; installed: boolean }>
   inflightRuntime ??= (async () => {
     const before = managedRuntime(runtimeBase())
     const resolved = await resolveRuntimePython({
-      override: process.env.OPENCODE_VIBE_PYTHON,
+      override: settings.config.python,
       discover: () => python(),
       probe: probeVersion,
       install: (dir) => installRuntime(dir).then(() => undefined),
       base: runtimeBase(),
-      allowInstall: AUTO_INSTALL,
+      allowInstall: settings.config.autoInstall,
     })
     return { python: resolved, installed: !before && !!managedRuntime(runtimeBase()) }
   })().catch((error: unknown) => {
@@ -224,7 +240,7 @@ export async function run(request: object, emit: (event: Event) => void, signal:
     child.on("error", (error) => {
       // Keep the real cause (ENOENT, EACCES, the path) next to the hint.
       failure = new Error(
-        `Cannot start the Mistral Vibe Python environment. Check OPENCODE_VIBE_PYTHON. (${
+        `Cannot start the Mistral Vibe Python environment. Check the 'python' option in your opencode.json plugin options. (${
           error instanceof Error ? error.message : String(error)
         })`,
       )
