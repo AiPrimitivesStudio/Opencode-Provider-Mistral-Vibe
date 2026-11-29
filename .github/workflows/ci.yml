@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           base="${{ github.event.pull_request.base.sha }}"
           format='^(feat|fix|chore|docs|test|refactor|perf|ci|build|style)(\([a-z0-9._/-]+\))?: .+'
-          item='^- (feat|fix|chore|docs|test|refactor|perf|ci|build|style)(\([a-z0-9._/-]+\))?: .+ \(SEMVER_(MAJOR|MINOR|PATCH)\)$'
+          item='^- (feat|fix|chore|docs|test|refactor|perf|ci|build|style)(\([a-z0-9._/-]+\))?: .+ \(SEMVER_(MAJOR|MINOR|PATCH|NONE)\)$'
           attempted='^- [a-z]+(\([a-z0-9._/-]+\))?: '
           status=0
           while IFS= read -r -d $'\x1e' message; do
@@ -44,6 +44,11 @@ jobs:
               echo "::error::Subject must not end with a period: '$subject'"
               status=1
             fi
+            # Generated release commits ("chore(release): vX.Y.Z", cut by
+            # cd.yml) carry no changes lines by design: the work they
+            # release was already itemized and reviewed in the feature pull
+            # requests. Only the subject rules apply to them.
+            if grep -qE '^chore\(release\): v[0-9]' <<< "$subject"; then continue; fi
             items="$(grep -cE "$item" <<< "$message" || true)"
             if [ "$items" -eq 0 ]; then
               echo "::error::Commit must list its work as changes lines: '- <type>(<scope>)?: <what> (SEMVER_...)', one per unit of work: '$subject'"
@@ -56,7 +61,7 @@ jobs:
               grep -E "$attempted" <<< "$message" | grep -vE "$item" | sed 's/^/     /'
               status=1
             fi
-            if grep -qxE 'SEMVER_(MAJOR|MINOR|PATCH)' <<< "$message"; then
+            if grep -qxE 'SEMVER_(MAJOR|MINOR|PATCH|NONE)' <<< "$message"; then
               echo "::error::Standalone token lines are not allowed in '$subject' - the token belongs inside a changes line so it is never silently ignored"
               status=1
             fi
