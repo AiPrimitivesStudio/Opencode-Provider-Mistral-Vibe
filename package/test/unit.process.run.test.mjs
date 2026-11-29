@@ -7,15 +7,19 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { APICallError } from "@ai-sdk/provider"
 
-// run() spawns the bridge resolved by python()/BRIDGE. Point both at the
+// run() spawns the bridge resolved by python()/configure. Point both at the
 // scripted fake bridge so the whole spawn/parse/kill machinery is exercised.
-process.env.OPENCODE_VIBE_BRIDGE = fileURLToPath(new URL("./fixtures/fake-bridge.py", import.meta.url))
 process.env.FAKE_BRIDGE_WARM_PID_FILE = join(tmpdir(), `fake-bridge-warm-${process.pid}.pid`)
 
 const { vibePython } = await import("./helpers.mjs")
-process.env.OPENCODE_VIBE_PYTHON = process.env.OPENCODE_VIBE_PYTHON ?? vibePython()
+const { resolveConfig } = await import("../src/config.ts")
 
-const { run, python, shutdown, environment } = await import("../src/process.ts")
+const { run, python, configure, shutdown, environment } = await import("../src/process.ts")
+configure({
+  bridge: fileURLToPath(new URL("./fixtures/fake-bridge.py", import.meta.url)),
+  config: resolveConfig({ python: vibePython() }),
+})
+const baseline = () => configure({ config: resolveConfig({ python: vibePython() }) })
 
 const pidFile = join(tmpdir(), `fake-bridge-run-${process.pid}.pid`)
 const generate = (scenario) => ({ type: "generate", scenario, pidFile, messages: [], tools: [] })
@@ -170,15 +174,14 @@ test("run() aborts mid-flight when the signal fires later", async () => {
 })
 
 test("run() rejects when the Python executable cannot start", async () => {
-  const previous = process.env.OPENCODE_VIBE_PYTHON
-  process.env.OPENCODE_VIBE_PYTHON = "Z:\\definitely\\not\\an\\executable.exe"
+  configure({ config: resolveConfig({ python: "Z:\\definitely\\not\\an\\executable.exe" }) })
   try {
     await assert.rejects(
       run(generate(), collect().emit, new AbortController().signal),
       (error) => /Cannot start the Mistral Vibe Python environment/.test(error.message) && /ENOENT/.test(error.message),
     )
   } finally {
-    process.env.OPENCODE_VIBE_PYTHON = previous
+    baseline()
   }
 })
 
@@ -246,17 +249,15 @@ test("environment() reflects a changed environment", () => {
   }
 })
 
-test("python() prefers OPENCODE_VIBE_PYTHON", async () => {
+test("python() prefers the python option", async () => {
   assert.equal(await python(), vibePython())
 })
 
 test("python() resolves a sibling interpreter next to the vibe launcher", async () => {
-  const previousPython = process.env.OPENCODE_VIBE_PYTHON
-  delete process.env.OPENCODE_VIBE_PYTHON
   const dir = tempDirs[tempDirs.length - 1]
   const launcher = join(dir, "vibe")
   writeFileSync(launcher, "")
-  process.env.OPENCODE_VIBE_PATH = launcher
+  configure({ config: resolveConfig({ vibePath: launcher }) })
   writeFileSync(join(dir, "python.exe"), "")
   try {
     // python() resolves the launcher through the native async realpath, which
@@ -265,49 +266,40 @@ test("python() resolves a sibling interpreter next to the vibe launcher", async 
     const realDir = dirname(await realpath(launcher))
     assert.equal(await python(), join(realDir, "python.exe"))
   } finally {
-    delete process.env.OPENCODE_VIBE_PATH
-    process.env.OPENCODE_VIBE_PYTHON = previousPython
+    baseline()
   }
 })
 
 test("python() falls back to the interpreter in the shebang", async () => {
-  const previousPython = process.env.OPENCODE_VIBE_PYTHON
-  delete process.env.OPENCODE_VIBE_PYTHON
   const dir = tempDirs[tempDirs.length - 1]
   const launcher = join(dir, "vibe")
   writeFileSync(launcher, "#!/custom/python\n")
-  process.env.OPENCODE_VIBE_PATH = launcher
+  configure({ config: resolveConfig({ vibePath: launcher }) })
   try {
     assert.equal(await python(), "/custom/python")
   } finally {
-    delete process.env.OPENCODE_VIBE_PATH
-    process.env.OPENCODE_VIBE_PYTHON = previousPython
+    baseline()
   }
 })
 
 test("python() tolerates a CRLF shebang line", async () => {
-  const previousPython = process.env.OPENCODE_VIBE_PYTHON
-  delete process.env.OPENCODE_VIBE_PYTHON
   const dir = tempDirs[tempDirs.length - 1]
   const launcher = join(dir, "vibe")
   // Windows tooling can write launchers with CRLF endings; the trailing \r
   // must not become part of the interpreter path (spawn would fail ENOENT).
   writeFileSync(launcher, "#!/custom/python\r\n")
-  process.env.OPENCODE_VIBE_PATH = launcher
+  configure({ config: resolveConfig({ vibePath: launcher }) })
   try {
     assert.equal(await python(), "/custom/python")
   } finally {
-    delete process.env.OPENCODE_VIBE_PATH
-    process.env.OPENCODE_VIBE_PYTHON = previousPython
+    baseline()
   }
 })
 
 test("python() throws when no Vibe installation can be found", async () => {
-  const previousPython = process.env.OPENCODE_VIBE_PYTHON
   const previousPath = process.env.PATH
   const previousProfile = process.env.USERPROFILE
-  delete process.env.OPENCODE_VIBE_PYTHON
-  delete process.env.OPENCODE_VIBE_PATH
+  configure({ config: resolveConfig({}) })
   process.env.PATH = join(tempDirs[tempDirs.length - 1], "empty")
   mkdirSync(process.env.PATH, { recursive: true })
   process.env.USERPROFILE = join(tempDirs[tempDirs.length - 1], "home")
@@ -315,7 +307,7 @@ test("python() throws when no Vibe installation can be found", async () => {
   try {
     await assert.rejects(python(), (error) => /Python environment was not found/.test(error.message))
   } finally {
-    process.env.OPENCODE_VIBE_PYTHON = previousPython
+    baseline()
     process.env.PATH = previousPath
     process.env.USERPROFILE = previousProfile
   }

@@ -8,20 +8,26 @@ import { poll, sleep } from "./helpers.mjs"
 
 // setup() is driven with a mocked opencode context; the bridge probe runs
 // against the scripted fake bridge so refresh() is exercised end to end.
-process.env.OPENCODE_VIBE_BRIDGE = fileURLToPath(new URL("./fixtures/fake-bridge.py", import.meta.url))
 delete process.env.FAKE_BRIDGE_SCENARIO
 
 const { vibePython } = await import("./helpers.mjs")
-process.env.OPENCODE_VIBE_PYTHON = process.env.OPENCODE_VIBE_PYTHON ?? vibePython()
+const { resolveConfig } = await import("../src/config.ts")
+const { configure } = await import("../src/process.ts")
+configure({
+  bridge: fileURLToPath(new URL("./fixtures/fake-bridge.py", import.meta.url)),
+  config: resolveConfig({ python: vibePython() }),
+})
 
 const plugin = (await import("../src/index.ts")).default
 
-function mockContext({ workspaceID, saved, connection } = {}) {
+function mockContext({ workspaceID, saved, connection, options } = {}) {
   const calls = {
     storageSet: [],
     status: [],
     reloads: 0,
     hooks: [],
+    commands: [],
+    prompts: [],
     providerAdd: null,
     adds: [],
     integrationUpdate: null,
@@ -37,8 +43,11 @@ function mockContext({ workspaceID, saved, connection } = {}) {
   let transform
   const ctx = {
     location: { workspaceID },
+    options: options ?? { python: vibePython() },
     storage: {
-      get: async (key) => (key === "catalog" ? saved : undefined),
+      // "update" carries a recent lastCheck: the 24h gate stays closed in
+      // tests, keeping the suite hermetic (no real registry fetch).
+      get: async (key) => (key === "catalog" ? saved : key === "update" ? { lastCheck: Date.now() } : undefined),
       set: async (key, value) => calls.storageSet.push({ key, value }),
     },
     provider: {
@@ -67,6 +76,13 @@ function mockContext({ workspaceID, saved, connection } = {}) {
       },
     },
     aisdk: { hook: async (kind, hook, options) => calls.hooks.push({ kind, hook, options }) },
+    command: {
+      transform: async (apply) => apply({ add: (definition) => calls.commands.push(definition) }),
+      reload: async () => {},
+    },
+    session: {
+      prompt: async (args) => calls.prompts.push(args),
+    },
     event: {
       subscribe: ({ signal }) => ({
         async *[Symbol.asyncIterator]() {
@@ -167,8 +183,8 @@ test("needs_auth names the plugin-managed login command when the runtime is boot
   mkdirSync(join(dir, binDir), { recursive: true })
   writeFileSync(join(dir, binDir, exe), "")
   writeFileSync(join(dir, "opencode-runtime.json"), JSON.stringify({ version: "3.1.3" }))
-  const previousBase = process.env.OPENCODE_VIBE_RUNTIME_DIR
-  process.env.OPENCODE_VIBE_RUNTIME_DIR = root
+  const { configure: configureRuntime } = await import("../src/runtime.ts")
+  configureRuntime({ base: root })
   process.env.FAKE_BRIDGE_SCENARIO = "unauthenticated-catalog"
   const ctx = mockContext({ connection: CONNECTION })
   const teardown = await plugin.setup(ctx)
@@ -181,8 +197,7 @@ test("needs_auth names the plugin-managed login command when the runtime is boot
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
-    if (previousBase === undefined) delete process.env.OPENCODE_VIBE_RUNTIME_DIR
-    else process.env.OPENCODE_VIBE_RUNTIME_DIR = previousBase
+    configureRuntime({ base: undefined })
     rmSync(root, { recursive: true, force: true })
   }
 })
@@ -323,5 +338,53 @@ test("the sdk hook installs a VibeModel for the vibe package only", async () => 
     assert.equal(typeof ours.sdk.languageModel, "function")
   } finally {
     await teardown()
+  }
+})
+
+test("setup() resolves configuration from context.options - the only config path", async () => {
+  const ctx = mockContext({ connection: CONNECTION, options: { python: "Z:/not-a-real/python.exe" } })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // The probe must run through the interpreter named in the plugin options:
+    // the real spawn failure surfaces on the connection status.
+    await poll(() => ctx.calls.status.at(-1)?.status?.status === "needs_auth", { timeoutMs: 20_000 })
+    assert.match(
+      ctx.calls.status.at(-1).status.message,
+      /Cannot start the Mistral Vibe Python environment/,
+      "the configured interpreter's failure must be the visible cause",
+    )
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the opencode-mistral-vibe-version command steers the version report into the session", async () => {
+  const { _setLatestFetcher } = await import("../src/update.ts")
+  _setLatestFetcher(async () => "99.0.0")
+  try {
+    const ctx = mockContext({ connection: CONNECTION })
+    const teardown = await plugin.setup(ctx)
+    try {
+      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe-version")
+      assert.ok(command, "the version command must be registered under its full plugin-prefixed name")
+      const invocation = {
+        sessionID: "ses_test",
+        prompt: { text: "" },
+        delivery: "steer",
+      }
+      await command.execute(invocation)
+      const steered = ctx.calls.prompts.at(-1)
+      assert.ok(steered, "execute must steer a prompt into the session")
+      assert.equal(steered.sessionID, "ses_test")
+      assert.equal(steered.delivery, "steer")
+      assert.ok(steered.text.includes("opencode-mistral-vibe"), "the report names the plugin")
+      assert.ok(steered.text.includes("99.0.0"), "the report names the fetched latest version")
+    } finally {
+      await teardown()
+      _setLatestFetcher(undefined)
+    }
+  } finally {
+    delete process.env.FAKE_BRIDGE_SCENARIO
   }
 })

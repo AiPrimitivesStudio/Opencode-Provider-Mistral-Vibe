@@ -133,6 +133,49 @@ stdio: OpenCode keeps ownership of the agent loop, Vibe keeps ownership of
 transport and credentials, and the only thing that leaves the machine is the
 HTTPS call Mistral's own Vibe adapter makes - metered against your plan.
 
+## Configuration
+
+All configuration lives in your OpenCode config file (`opencode.json` or
+`opencode.jsonc`) under the plugin's options - there are no environment
+variables:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "@aiprimitivesstudio/opencode-mistral-vibe",
+      "options": {
+        "python": "C:/path/to/python.exe"
+      }
+    }
+  ]
+}
+```
+
+| Option | Default | What it does |
+|---|---|---|
+| `python` | discovery | An explicit interpreter path for the bridge, used as-is |
+| `vibePath` | discovery | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`) |
+| `prewarm` | `true` | Keep one idle bridge with Vibe already imported (~0.6 s faster per request, ~85 MB of memory, stops after 10 idle minutes); `false` starts cold for every request. Each request still runs in its own process and reads configuration and credentials at request time. |
+| `uv` | `uv` on PATH | The `uv` binary used to create the managed runtime's venv |
+| `basePython` | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present) |
+| `autoInstall` | `true` | Install the pinned runtime automatically when nothing compatible exists |
+| `updateCheck` | `true` | Check npm at most once per 24h and notify (at most once per 30 days) when a newer plugin version exists |
+
+Environment variables are **no longer supported**. If you configured the
+plugin through `OPENCODE_VIBE_*` variables, move them to the options
+above:
+
+| Removed variable | Replace with |
+|---|---|
+| `OPENCODE_VIBE_PYTHON` | `python` |
+| `OPENCODE_VIBE_PATH` | `vibePath` |
+| `OPENCODE_VIBE_PREWARM` | `prewarm` |
+| `OPENCODE_VIBE_UV` | `uv` |
+| `OPENCODE_VIBE_BASE_PYTHON` | `basePython` |
+| `OPENCODE_VIBE_AUTO_INSTALL` | `autoInstall` |
+| `OPENCODE_VIBE_RUNTIME_DIR` | nothing - it relocated a test-only path |
+
 ## Non-standard setups
 
 ### Runtime resolution and the bootstrap
@@ -145,7 +188,7 @@ compatibility gate all derive from it, and a runtime outside the pinned line
 fails with an explicit error naming the version it needs instead of guessing.
 At startup it picks a runtime in this order:
 
-1. `OPENCODE_VIBE_PYTHON` - an explicit interpreter path, used as-is;
+1. the `python` option - an explicit interpreter path, used as-is;
 2. the plugin-managed runtime it installed itself
    (`~/.config/opencode/mistral-vibe-runtime/<pinned version>/`);
 3. any Vibe you already have - **but only if its version is on the pinned
@@ -156,27 +199,21 @@ background: atomically (temp dir + swap), behind a cross-process lock, without
 ever upgrading, downgrading or otherwise touching a Vibe you already use. Your
 own tool keeps working for your CLI use, whatever version it runs; OpenCode
 uses its private pinned copy. Installs never block server startup, and a
-failed install surfaces its real cause.
+failed install surfaces its real cause. Automatic installs stay inside the
+runtime's major version line: patch and minor pins install automatically, and
+a major crossing refuses with an error naming both versions and how to
+proceed.
 
-- `OPENCODE_VIBE_AUTO_INSTALL=0` - disable the bootstrap; the plugin then fails
-  loudly instead of silently using an incompatible runtime.
-- `OPENCODE_VIBE_RUNTIME_DIR` - where the managed runtime lives.
-- `OPENCODE_VIBE_UV` / `OPENCODE_VIBE_BASE_PYTHON` - the `uv` binary (default:
-  `uv` on PATH) and the fallback Python used to create the managed venv
-  (`py` on Windows, `python3` elsewhere). `uv` is preferred when present.
+- Set `autoInstall: false` in the plugin options to disable the bootstrap; the
+  plugin then fails loudly instead of silently using an incompatible runtime.
 
 ### Paths and process behavior
 
-- `OPENCODE_VIBE_PATH` - path to a `vibe` launcher (otherwise PATH, then
-  `~/.local/bin/vibe`).
-- `OPENCODE_VIBE_PREWARM=0` - start the Python bridge cold for every request.
-  By default one idle bridge with Vibe already imported waits for the next
-  model request (~0.6 s faster per request, ~85 MB of memory) and stops after
-  10 idle minutes. Each request still runs in its own process and reads
-  configuration and credentials at request time.
-- `VIBE_HOME` - honored by Vibe for user configuration and authentication.
-
-Set these in the **server's environment**, not just the terminal client.
+- Model requests spawn one bridge process each; the bridge's stdio is a
+  private NDJSON protocol and its stderr is deliberately ignored (every real
+  failure crosses as a structured error event).
+- `VIBE_HOME` - honored by Vibe itself for user configuration and
+  authentication.
 
 ### Where models, billing and credentials actually go
 
@@ -209,6 +246,20 @@ means the model has no entry in the table yet - **not** free usage.
 - OpenCode HTTP hooks do not intercept Python's model requests.
 - Credential presence is checked locally; a successful paid model request still
   depends on account access. No sign-in is performed automatically.
+
+### Update notifications
+
+When a newer version of the plugin is available, the plugin tells you -
+at most once every 30 days per client you use (CLI, desktop app or
+website), with at most one registry check per 24h behind it. The toast
+shows the new version and the upgrade command; the desktop app's toast
+adds an Upgrade button that opens the releases page. The check is
+telemetry: it never reports failures and never blocks anything. Set
+`updateCheck: false` in the plugin options to silence all of it.
+
+On demand, the `/opencode-mistral-vibe-version` command shows the
+installed version, the latest on npm and the upgrade command - it
+ignores every gate and touches no state.
 
 ### When something fails
 
@@ -274,11 +325,12 @@ npm run test:e2e      # spends real Vibe tokens
 ```
 
 The unit suite is fully offline (a scripted fake bridge stands in for the real
-one; tests locate the Python interpreter from the uv tool layout, or set
-`OPENCODE_VIBE_PYTHON`). The e2e suites run the real bridge against the real
-Vibe plan - and one test sends a real message to the live OpenCode server
-(service URL and password from `~/.config/opencode/service.json`) - so they
-spend real tokens; run them only when you need that verification.
+one; tests resolve the interpreter through `test/helpers.mjs` - the uv tool
+layout, or an explicit override for CI). The e2e suites run the real bridge
+against the real Vibe plan - and one test sends a real message to the live
+OpenCode server (service URL and password from
+`~/.config/opencode/service.json`) - so they spend real tokens; run them only
+when you need that verification.
 
 ## License
 
