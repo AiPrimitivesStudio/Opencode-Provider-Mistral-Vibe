@@ -1,127 +1,84 @@
 ﻿import assert from "node:assert/strict"
 import { test } from "node:test"
-import { harvestLogin, originalStorePath } from "../src/accounts.ts"
+import { onboardLogin } from "../src/accounts.ts"
 
-// The plugin-automated harvest (the "dance" the user never does by hand):
-// backup-by-COPY -> wait for the user's vibe --setup to land in the default
-// store -> harvest to the account's file_keyring.<slug>.json -> restore the
-// original. NEVER destructive: every terminating path (success, timeout,
-// abort, failure) leaves the original byte-identical and the backup removed.
+// The guided login (v2 - the Windows OIDC keyring bug redesign):
+// the PLUGIN launches `vibe --setup` with the environment the bug demands
+// (mistralai/mistral-vibe#841: the default Windows Credential Manager
+// rejects the ~2KB OIDC blob, CredWrite WinError 1783 - a bare setup ALWAYS
+// fails on Windows), and VIBE_FILE_KEYRING_PATH points the login DIRECTLY
+// at the account's own store. No backup/restore dance: the original store
+// is never in the flow. The launch env + the store polling are injectable.
 
-const account = {
+const namedAccount = {
   name: "Work",
   id: "mistral-vibe-work",
   main: false,
-  credentials: "C:/tmp/file_keyring.work.json",
+  credentials: "C:/x/file_keyring.work.json",
 }
-const ORIGINAL = originalStorePath()
-const BACKUP = `${ORIGINAL}.harvest-backup`
 
-function fakeFs(files = new Map(), log = []) {
+function deps(storeContent) {
+  const launched = []
+  let reads = 0
   return {
-    log,
+    launched,
     deps: {
       pollMs: 1,
       timeoutMs: 60,
-      read: async (path) => {
-        log.push(`read ${path}`)
-        return files.get(path)
+      loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+      launch: async (binary, env) => {
+        launched.push({ binary, env })
       },
-      copy: async (from, to) => {
-        log.push(`copy ${from} -> ${to}`)
-        files.set(to, files.get(from))
-      },
-      remove: async (path) => {
-        log.push(`remove ${path}`)
-        files.delete(path)
-      },
+      read: async () => (reads++ === 0 ? "EXISTING" : storeContent),
     },
-    files,
   }
 }
 
-// A login "arrives" during the first sleep: the store content changes.
-
-test("harvest: backs up, harvests the new login, restores the original, removes the backup", async () => {
-  const fs = fakeFs(new Map([[ORIGINAL, "OLD"]]))
-  let polls = 0
-  const deps = {
-    ...fs.deps,
-    sleep: async () => {
-      if (polls++ === 0) fs.files.set(ORIGINAL, "NEW")
-    },
-  }
-  const result = await harvestLogin(account, deps)
-  assert.equal(result, "harvested")
-  assert.equal(fs.files.get(account.credentials), "NEW", "the account's store received the new login")
-  assert.equal(fs.files.get(ORIGINAL), "OLD", "the original login is restored byte-identical")
-  assert.equal(fs.files.has(BACKUP), false, "the backup is removed after the restore")
-  assert.ok(fs.log.includes(`copy ${ORIGINAL} -> ${BACKUP}`), "the backup is a COPY, never a move")
+test("onboardLogin launches setup with the Windows keyring fix env + the account's store path", async () => {
+  const { launched, deps: d } = deps("NEW-LOGIN")
+  const result = await onboardLogin(namedAccount, d)
+  assert.equal(result, "completed")
+  assert.equal(launched.length, 1, "the plugin launches the setup itself")
+  const env = launched[0].env
+  assert.equal(env.VIBE_CLI_OIDC_ENABLED, "1")
+  assert.equal(env.PYTHON_KEYRING_BACKEND, "vibe_file_keyring.FileKeyring", "the file keyring is selected (bug #841)")
+  assert.ok((env.PYTHONPATH ?? "").includes(".vibe"), "the keyring backend is importable")
+  assert.equal(env.VIBE_FILE_KEYRING_PATH, namedAccount.credentials, "the login writes DIRECTLY to the account's store")
 })
 
-test("harvest timeout: the original is untouched and the account file is not created", async () => {
-  const fs = fakeFs(new Map([[ORIGINAL, "OLD"]]))
-  const deps = { ...fs.deps, sleep: async () => {} }
-  const result = await harvestLogin(account, deps)
+test("onboardLogin for the main account writes to the ORIGINAL store (no VIBE_FILE_KEYRING_PATH)", async () => {
+  const main = { name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }
+  const { launched, deps: d } = deps("NEW-LOGIN")
+  const result = await onboardLogin(main, d)
+  assert.equal(result, "completed")
+  assert.equal(launched[0].env.VIBE_FILE_KEYRING_PATH, undefined, "the main account logs into the default store")
+  assert.equal(
+    launched[0].env.PYTHON_KEYRING_BACKEND,
+    "vibe_file_keyring.FileKeyring",
+    "the #841 fix applies to the main account too",
+  )
+})
+
+test("onboardLogin with no account also targets the original store", async () => {
+  const { launched, deps: d } = deps("NEW-LOGIN")
+  const result = await onboardLogin(undefined, d)
+  assert.equal(result, "completed")
+  assert.equal(launched[0].env.VIBE_FILE_KEYRING_PATH, undefined)
+})
+
+test("onboardLogin timeout changes nothing and reports honestly", async () => {
+  const { launched, deps: d } = deps(undefined) // the store never receives a login
+  const result = await onboardLogin(namedAccount, d)
   assert.equal(result, "timeout")
-  assert.equal(fs.files.get(ORIGINAL), "OLD")
-  assert.equal(fs.files.has(account.credentials), false)
-  assert.equal(fs.files.has(BACKUP), false)
+  assert.equal(launched.length, 1, "the setup was still launched - only the wait timed out")
 })
 
-test("harvest with no existing login: the new login becomes both the account file and the original", async () => {
-  const fs = fakeFs(new Map())
-  let polls = 0
-  const deps = {
-    ...fs.deps,
-    sleep: async () => {
-      if (polls++ === 0) fs.files.set(ORIGINAL, "NEW")
-    },
+test("onboardLogin waits for a CHANGED store, not just any content", async () => {
+  let reads = 0
+  const d = {
+    ...deps(undefined).deps,
+    read: async () => (reads++ < 2 ? "EXISTING" : "NEW-LOGIN"),
   }
-  const result = await harvestLogin(account, deps)
-  assert.equal(result, "harvested")
-  assert.equal(fs.files.get(account.credentials), "NEW")
-  assert.equal(fs.files.get(ORIGINAL), "NEW", "no backup existed, so the login stays as the original store")
-  assert.equal(fs.files.has(BACKUP), false)
-})
-
-test("harvest abort mid-wait: the original is restored", async () => {
-  const fs = fakeFs(new Map([[ORIGINAL, "OLD"]]))
-  const controller = new AbortController()
-  let polls = 0
-  const deps = {
-    ...fs.deps,
-    sleep: async () => {
-      if (polls++ === 1) controller.abort()
-    },
-  }
-  const result = await harvestLogin(account, { ...deps, signal: controller.signal })
-  assert.equal(result, "aborted")
-  assert.equal(fs.files.get(ORIGINAL), "OLD")
-  assert.equal(fs.files.has(BACKUP), false)
-  assert.equal(fs.files.has(account.credentials), false)
-})
-
-test("harvest failure mid-flight: the original is restored before rethrowing", async () => {
-  const fs = fakeFs(new Map([[ORIGINAL, "OLD"]]))
-  const deps = {
-    ...fs.deps,
-    copy: async (from, to) => {
-      if (to === account.credentials) throw new Error("disk full")
-      fs.files.set(to, fs.files.get(from))
-    },
-    sleep: async () => {
-      fs.files.set(ORIGINAL, "NEW")
-    },
-  }
-  await assert.rejects(harvestLogin(account, deps), /disk full/)
-  assert.equal(fs.files.get(ORIGINAL), "OLD", "never destructive: the original is restored")
-  assert.equal(fs.files.has(BACKUP), false)
-})
-
-test("harvest ignores a login identical to the backed-up one (same account re-login)", async () => {
-  const fs = fakeFs(new Map([[ORIGINAL, "SAME"]]))
-  const deps = { ...fs.deps, sleep: async () => {} }
-  const result = await harvestLogin(account, deps)
-  assert.equal(result, "timeout", "identical content is not a new login")
+  const result = await onboardLogin(namedAccount, d)
+  assert.equal(result, "completed", "the poll detects the store CHANGE")
 })
