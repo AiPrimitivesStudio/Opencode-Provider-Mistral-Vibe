@@ -1,0 +1,133 @@
+﻿import { spawn } from "node:child_process"
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { createServer } from "node:net"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { once } from "node:events"
+
+// The ISOLATED pre-release e2e harness: stages the working-tree plugin into
+// a throwaway workspace, launches a PRIVATE opencode server there
+// (opencode serve), and never touches the global config or the live plugin
+// folder - the user's running sessions (including this suite's own agent)
+// keep working. The staged instance uses the real credentials, the real
+// pinned runtime and the real bridge, so it is the full pre-PR check.
+
+const PLUGIN_DIR = dirname(fileURLToPath(new URL("..", import.meta.url)))
+
+// Locate the opencode CLI executable (never a .cmd shim: we need the exe).
+export function openCodeBinary() {
+  if (process.env.OPENCODE_TEST_CLI) return process.env.OPENCODE_TEST_CLI
+  if (process.platform === "win32") {
+    // The npm shim resolves to the package's real exe next to node.exe.
+    const nodeHome = dirname(process.execPath)
+    return join(nodeHome, "node_modules", "@opencode", "cli", "bin", "opencode.exe")
+  }
+  return "opencode"
+}
+
+// Stage the working-tree plugin into a throwaway workspace with an
+// opencode.json, launch `opencode serve` on a free port, wait until the API
+// is ready, then run the callback with the server handle. Always tears down
+// (server killed, workspace removed) - the live install is never touched.
+export async function withIsolatedServer(options, fn) {
+  const workspace = mkdtempSync(join(tmpdir(), "opencode-iso-e2e-"))
+  const pluginStage = join(workspace, ".opencode", "plugins", "opencode-mistral-vibe")
+  mkdirSync(pluginStage, { recursive: true })
+  cpSync(join(PLUGIN_DIR, "package"), pluginStage, { recursive: true })
+  rmSync(join(pluginStage, "test"), { recursive: true, force: true })
+  writeFileSync(
+    join(workspace, "opencode.json"),
+    JSON.stringify({ plugins: [{ package: "opencode-mistral-vibe", options }] }, null, 2),
+    "utf8",
+  )
+  const install = spawn("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], {
+    cwd: pluginStage,
+    shell: true,
+    stdio: "ignore",
+  })
+  const [installCode] = await once(install, "exit")
+  if (installCode !== 0) throw new Error(`isolated stage install failed (exit ${installCode})`)
+
+  const port = await freePort()
+  const out = []
+  const server = spawn(openCodeBinary(), ["serve", "--port", String(port)], {
+    cwd: workspace,
+    stdio: ["ignore", "pipe", "ignore"],
+  })
+  server.stdout.on("data", (chunk) => out.push(chunk.toString()))
+  try {
+    // The server prints "server password <value>" on startup.
+    const deadline = Date.now() + 60_000
+    let password
+    while (Date.now() < deadline) {
+      password = /server password (\S+)/.exec(out.join(""))?.[1]
+      if (password) break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    if (!password) throw new Error("isolated server did not print its password within 60s")
+    const auth = "Basic " + Buffer.from(`opencode:${password}`).toString("base64")
+    const url = `http://127.0.0.1:${port}`
+    await ready(url, auth)
+    await fn({ url, auth, workspace })
+  } finally {
+    server.kill("SIGKILL")
+    await once(server, "exit").catch(() => {})
+    // Windows: the server's children (npm, bridge workers) may hold handles
+    // briefly. Retry the removal; if a lock still persists, leave the temp
+    // dir to the OS cleanup rather than failing a passing test.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        rmSync(workspace, { recursive: true, force: true })
+        return
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 1_000))
+      }
+    }
+    console.warn(`isolated e2e: could not remove ${workspace} (file lock); the OS will clean it up`)
+  }
+}
+
+// Poll the API until it answers 2xx (the first minute the server warms up).
+async function ready(url, auth) {
+  const deadline = Date.now() + 180_000
+  let last = ""
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${url}/api/model`, { headers: { Authorization: auth } })
+      if (response.ok) return
+      last = `HTTP ${response.status}`
+    } catch (error) {
+      last = String(error)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 3_000))
+  }
+  throw new Error(`isolated server never became ready (${last})`)
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = createServer()
+    srv.listen(0, "127.0.0.1", () => {
+      const address = srv.address()
+      srv.close(() => resolve(address.port))
+    })
+    srv.on("error", reject)
+  })
+}
+
+// API fetch with the isolated server's auth, JSON-parsed.
+export async function isoFetch(server, path, init) {
+  const response = await fetch(server.url + path, {
+    ...init,
+    headers: { Authorization: server.auth, ...(init?.headers ?? {}) },
+  })
+  const text = await response.text()
+  let json
+  try {
+    json = JSON.parse(text)
+  } catch {
+    json = text
+  }
+  return { status: response.status, json }
+}
