@@ -6,7 +6,7 @@ import { Catalog } from "./protocol.js"
 import { configure as configureProcess, ensureRuntime, run, shutdown, vibeLoginHint } from "./process.js"
 import { configure as configureRuntime } from "./runtime.js"
 import { checkForUpdates, versionReport } from "./update.js"
-import { harvestLogin } from "./accounts.js"
+import { onboardLogin } from "./accounts.js"
 import { offered } from "./efforts.js"
 
 // Official Mistral API prices in USD per 1M tokens (mistral.ai/pricing, models.dev provider "mistral").
@@ -235,37 +235,55 @@ export default Plugin.define({
           }
           if (account.main) {
             await steer(
-              `"${account.name}" is the main account - it logs in directly. Run ${vibeLoginHint()} in a terminal; the harvest is only for additional accounts.`,
+              `"${account.name}" is the main account. Running /opencode-mistral-vibe-login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin launches the setup with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`,
+            )
+            void onboardLogin(account).then(
+              async (result) => {
+                if (result === "completed") {
+                  await steer(`Main account "${account.name}" logged in. Reconnect it in /connect.`)
+                  await refresh(account)
+                } else {
+                  await steer(
+                    `Timed out waiting for the login for "${account.name}". Nothing was changed. ` +
+                      `Run /opencode-mistral-vibe-login ${account.name} again when ready.`,
+                  )
+                }
+              },
+              (error: unknown) => {
+                void steer(
+                  `The login for "${account.name}" failed: ${
+                    error instanceof Error ? error.message : String(error)
+                  }. Nothing was changed.`,
+                )
+              },
             )
             return
           }
           await steer(
-            `Adding "${account.name}". Your current login is backed up (a copy - the original is never touched). ` +
-              `Now run this in a terminal and sign in as the OTHER account:\n  ${vibeLoginHint()}\n` +
-              `Waiting up to 10 minutes - I will confirm here when the account is added. Your existing login is restored in every case.`,
+            `Adding "${account.name}". The browser is opening - sign in as the OTHER account. ` +
+              `The login is written DIRECTLY to ${account.credentials}: your current login is not touched ` +
+              `(no backup, no restore). Waiting up to 10 minutes - I will confirm here when the account is added.`,
           )
-          void harvestLogin(account).then(
+          void onboardLogin(account).then(
             async (result) => {
-              if (result === "harvested") {
+              if (result === "completed") {
                 await steer(
                   `Account "${account.name}" added - its credential is at ${account.credentials}. ` +
-                    `Your original login is restored. Reconnect "${account.name}" in /connect to load its models.`,
+                    `Reconnect "${account.name}" in /connect to load its models.`,
                 )
                 await refresh(account)
-              } else if (result === "timeout") {
+              } else {
                 await steer(
-                  `Timed out waiting for the login for "${account.name}". Nothing was changed - your original login is intact. ` +
+                  `Timed out waiting for the login for "${account.name}". Nothing was changed - your current login was never touched. ` +
                     `Run /opencode-mistral-vibe-login ${account.name} again when ready.`,
                 )
-              } else {
-                await steer(`The onboarding for "${account.name}" was cancelled. Nothing was changed.`)
               }
             },
             (error: unknown) => {
               void steer(
                 `The onboarding for "${account.name}" failed: ${
                   error instanceof Error ? error.message : String(error)
-                }. Nothing was changed - your original login is intact.`,
+                }. Nothing was changed.`,
               )
             },
           )
