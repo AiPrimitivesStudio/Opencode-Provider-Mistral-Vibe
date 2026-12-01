@@ -6,6 +6,7 @@ import { Catalog } from "./protocol.js"
 import { configure as configureProcess, ensureRuntime, run, shutdown, vibeLoginHint } from "./process.js"
 import { configure as configureRuntime } from "./runtime.js"
 import { checkForUpdates, versionReport } from "./update.js"
+import { harvestLogin } from "./accounts.js"
 import { offered } from "./efforts.js"
 
 // Official Mistral API prices in USD per 1M tokens (mistral.ai/pricing, models.dev provider "mistral").
@@ -196,7 +197,9 @@ export default Plugin.define({
     })
     // The on-demand version command: installed vs latest plus the upgrade
     // instructions, outside every gate (the user asked). Steered into the
-    // session like every opencode command.
+    // session like every opencode command. The guided onboarding command
+    // runs the PLUGIN-OWNED harvest (the user never edits credential files
+    // by hand): backup-by-copy -> user login -> harvest -> restore.
     await ctx.command.transform((editor) => {
       editor.add({
         name: "opencode-mistral-vibe-version",
@@ -209,6 +212,63 @@ export default Plugin.define({
             text,
             delivery: input.delivery,
           })
+        },
+      })
+      editor.add({
+        name: "opencode-mistral-vibe-login",
+        description: "Add a Mistral Vibe account's login via the guided harvest",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          const wanted = input.prompt.text.trim()
+          const names = config.accounts.map((account) => account.name).join(", ")
+          if (!wanted) {
+            await steer(`Usage: /opencode-mistral-vibe-login <account>. Configured accounts: ${names}.`)
+            return
+          }
+          const account = config.accounts.find(
+            (entry) => entry.name.toLowerCase() === wanted.toLowerCase() || entry.id === wanted,
+          )
+          if (!account) {
+            await steer(`Unknown account "${wanted}". Configured accounts: ${names}.`)
+            return
+          }
+          if (account.main) {
+            await steer(
+              `"${account.name}" is the main account - it logs in directly. Run ${vibeLoginHint()} in a terminal; the harvest is only for additional accounts.`,
+            )
+            return
+          }
+          await steer(
+            `Adding "${account.name}". Your current login is backed up (a copy - the original is never touched). ` +
+              `Now run this in a terminal and sign in as the OTHER account:\n  ${vibeLoginHint()}\n` +
+              `Waiting up to 10 minutes - I will confirm here when the account is added. Your existing login is restored in every case.`,
+          )
+          void harvestLogin(account).then(
+            async (result) => {
+              if (result === "harvested") {
+                await steer(
+                  `Account "${account.name}" added - its credential is at ${account.credentials}. ` +
+                    `Your original login is restored. Reconnect "${account.name}" in /connect to load its models.`,
+                )
+                await refresh(account)
+              } else if (result === "timeout") {
+                await steer(
+                  `Timed out waiting for the login for "${account.name}". Nothing was changed - your original login is intact. ` +
+                    `Run /opencode-mistral-vibe-login ${account.name} again when ready.`,
+                )
+              } else {
+                await steer(`The onboarding for "${account.name}" was cancelled. Nothing was changed.`)
+              }
+            },
+            (error: unknown) => {
+              void steer(
+                `The onboarding for "${account.name}" failed: ${
+                  error instanceof Error ? error.message : String(error)
+                }. Nothing was changed - your original login is intact.`,
+              )
+            },
+          )
         },
       })
     })
