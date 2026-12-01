@@ -508,7 +508,10 @@ test("the opencode-mistral-vibe-login command launches the setup itself for a na
         "vibe_file_keyring.FileKeyring",
         "the file keyring is selected (bug #841)",
       )
-      assert.ok((env.PYTHONPATH ?? "").includes(".vibe"), "the keyring backend is importable")
+      assert.ok(
+        (env.PYTHONPATH ?? "").includes("src"),
+        "the keyring backend is importable from the plugin's own src directory",
+      )
       assert.ok(
         (env.VIBE_FILE_KEYRING_PATH ?? "").includes("file_keyring.work.json"),
         "the login writes DIRECTLY to the Work account's store",

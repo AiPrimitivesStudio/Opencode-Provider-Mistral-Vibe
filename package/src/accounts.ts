@@ -1,7 +1,7 @@
 ﻿import { spawn } from "node:child_process"
-import { join } from "node:path"
+import { join, dirname } from "node:path"
 import { homedir } from "node:os"
-import { dirname } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { Account } from "./config.js"
 
 // The guided login: the PLUGIN launches `vibe --setup` with the environment
@@ -17,8 +17,8 @@ import type { Account } from "./config.js"
 /** The original (default) Vibe credential store - the main account's login. */
 export const originalStorePath = () => join(homedir(), ".vibe", "file_keyring.json")
 
-/** The file-keyring backend shipped in ~/.vibe/pylibs (the bug #841 fix). */
-const pylibsPath = () => join(homedir(), ".vibe", "pylibs")
+/** The file-keyring backend SHIPS WITH THE PLUGIN (src/vibe_file_keyring.py - the #841 fix). */
+const backendDir = () => dirname(fileURLToPath(import.meta.url))
 
 export interface LoginDeps {
   /** Epoch clock for the wait deadline. Default: Date.now. */
@@ -91,7 +91,7 @@ export async function onboardLogin(account: Account | undefined, deps: LoginDeps
   const env: Record<string, string | undefined> = {
     VIBE_CLI_OIDC_ENABLED: "1",
     PYTHON_KEYRING_BACKEND: "vibe_file_keyring.FileKeyring",
-    PYTHONPATH: [pylibsPath(), process.env.PYTHONPATH].filter(Boolean).join(";"),
+    PYTHONPATH: [backendDir(), process.env.PYTHONPATH].filter(Boolean).join(";"),
   }
   if (account?.credentials !== undefined) env.VIBE_FILE_KEYRING_PATH = account.credentials
 

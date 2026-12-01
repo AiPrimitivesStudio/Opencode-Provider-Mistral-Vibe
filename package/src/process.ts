@@ -102,7 +102,10 @@ export const environment = (account?: Account) => {
   // how the opencode server itself was launched - a server env carrying
   // VIBE_CLI_OIDC_ENABLED=0 must not silently switch children to raw API
   // billing, so the flag is forced, not inherited.
-  const pylibs = join(homedir(), ".vibe", "pylibs")
+  // The keyring backend SHIPS WITH THE PLUGIN: PYTHONPATH points at this
+  // module's own directory (src/vibe_file_keyring.py), never at a
+  // hand-provisioned ~/.vibe/pylibs - fresh installs need zero setup.
+  const backendDir = dirname(fileURLToPath(import.meta.url))
   const env: Record<string, string | undefined> = {
     ...process.env,
     PYTHONUTF8: "1",
@@ -110,7 +113,7 @@ export const environment = (account?: Account) => {
     PYTHONLEGACYWINDOWSSTDIO: "0",
     VIBE_CLI_OIDC_ENABLED: "1",
     PYTHON_KEYRING_BACKEND: process.env.PYTHON_KEYRING_BACKEND ?? "vibe_file_keyring.FileKeyring",
-    PYTHONPATH: [pylibs, process.env.PYTHONPATH].filter(Boolean).join(delimiter),
+    PYTHONPATH: [backendDir, process.env.PYTHONPATH].filter(Boolean).join(delimiter),
   }
   // Multi-account: a named account's credential store is its own file
   // (VIBE_FILE_KEYRING_PATH - the FileKeyring backend's switch). The
