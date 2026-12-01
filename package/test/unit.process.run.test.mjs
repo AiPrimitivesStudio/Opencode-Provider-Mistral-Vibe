@@ -312,3 +312,28 @@ test("python() throws when no Vibe installation can be found", async () => {
     process.env.USERPROFILE = previousProfile
   }
 })
+
+// --- prewarm pool (multi-account T3) ---
+
+test("the prewarm pool keeps one worker per account with no cross-account reuse", async () => {
+  const accountA = { name: "A", id: "mistral-vibe-a", main: false, credentials: join(tmpdir(), "a.json") }
+  const accountB = { name: "B", id: "mistral-vibe-b", main: false, credentials: join(tmpdir(), "b.json") }
+  const request = (pidFile) => ({ type: "generate", scenario: "stream", pidFile, messages: [], tools: [] })
+  const pidOf = (path) => parseInt(writeRead(path), 10)
+  const warmPid = () => parseInt(writeRead(process.env.FAKE_BRIDGE_WARM_PID_FILE), 10)
+  const dir = tempDirs[tempDirs.length - 1]
+
+  // First run per account: cold spawn + that account's standby registers.
+  await run(request(join(dir, "a1.pid")), collect().emit, new AbortController().signal, accountA)
+  const standbyA = warmPid()
+  await run(request(join(dir, "b1.pid")), collect().emit, new AbortController().signal, accountB)
+  const standbyB = warmPid()
+  assert.notEqual(standbyA, standbyB, "each account gets its own standby worker")
+
+  // Second run per account: must REUSE that account's own standby - not the
+  // other account's, and not a fresh cold spawn.
+  await run(request(join(dir, "a2.pid")), collect().emit, new AbortController().signal, accountA)
+  assert.equal(pidOf(join(dir, "a2.pid")), standbyA, "account A reuses ITS standby")
+  await run(request(join(dir, "b2.pid")), collect().emit, new AbortController().signal, accountB)
+  assert.equal(pidOf(join(dir, "b2.pid")), standbyB, "account B reuses ITS standby")
+})

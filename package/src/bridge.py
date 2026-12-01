@@ -103,10 +103,15 @@ def no_credential_message():
     api_key = "set" if os.environ.get("MISTRAL_API_KEY") else "not set"
     oidc = os.environ.get("VIBE_CLI_OIDC_ENABLED") or "not set"
     backend = os.environ.get("PYTHON_KEYRING_BACKEND") or "system default"
+    # Multi-account: name the account's own credential store when it is
+    # redirected, so a failed account self-identifies instead of pointing
+    # at the default ~/.vibe login.
+    store = os.environ.get("VIBE_FILE_KEYRING_PATH")
+    store_note = f" Credential store: {store}." if store else ""
     return (
         f"No Mistral credential available. Checked - MISTRAL_API_KEY env: {api_key}; "
         f"VIBE_CLI_OIDC_ENABLED: {oidc}; Python keyring backend: {backend} "
-        f"(stored Vibe login: not found). "
+        f"(stored Vibe login: not found).{store_note} "
         f"Run '{login_command()}' --setup to sign in to the Vibe plan, then retry; if the login "
         "exists, the server's keyring backend may not be able to read it."
     )
