@@ -1,13 +1,17 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { resolveConfig } from "../src/config.ts"
 import { vibePython } from "./helpers.mjs"
 import { configure, environment, python, resolvePython, vibeLoginHint } from "../src/process.ts"
 import { configure as configureRuntime } from "../src/runtime.ts"
+
+// Same-path comparison that tolerates Windows case/separator differences.
+const samePath = (a, b) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase()
 
 // Each test file runs in its own process: configure the interpreter
 // explicitly instead of relying on ambient environment.
@@ -26,11 +30,23 @@ test("environment() injects the OIDC/keyring variables the bridge needs", () => 
   const env = JSON.parse(environment())
   assert.equal(env.VIBE_CLI_OIDC_ENABLED, "1")
   assert.equal(env.PYTHON_KEYRING_BACKEND, "vibe_file_keyring.FileKeyring")
+  // The file-keyring backend SHIPS WITH the plugin: PYTHONPATH points at
+  // the plugin's own src directory (where vibe_file_keyring.py lives), NOT
+  // at a hand-provisioned ~/.vibe/pylibs. Fresh installs work with zero
+  // manual setup (the #841 fix must never depend on a file nobody ships).
+  const pluginSrc = fileURLToPath(new URL("../src/", import.meta.url))
   assert.ok(
-    env.PYTHONPATH.includes("pylibs"),
-    `PYTHONPATH must include the file-keyring pylibs directory, got: ${env.PYTHONPATH}`,
+    env.PYTHONPATH.split(delimiter).some((path) => samePath(path, pluginSrc)),
+    `PYTHONPATH must include the plugin's own src directory, got: ${env.PYTHONPATH}`,
   )
-  assert.ok(env.PYTHONPATH.includes(".vibe"), "PYTHONPATH must point into ~/.vibe/pylibs")
+  assert.ok(existsSync(join(pluginSrc, "vibe_file_keyring.py")), "the backend must ship in the plugin's src")
+})
+
+test("environment() no longer depends on ~/.vibe/pylibs", () => {
+  const env = JSON.parse(environment())
+  const entries = env.PYTHONPATH.split(delimiter)
+  const stray = entries.filter((path) => path.includes(join(".vibe", "pylibs")))
+  assert.equal(stray.length, 0, `the hand-provisioned pylibs path must be gone, got: ${stray}`)
 })
 
 test("environment() forces UTF-8 for Python children", () => {

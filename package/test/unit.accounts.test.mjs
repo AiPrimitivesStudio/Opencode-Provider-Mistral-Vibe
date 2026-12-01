@@ -42,7 +42,10 @@ test("onboardLogin launches setup with the Windows keyring fix env + the account
   const env = launched[0].env
   assert.equal(env.VIBE_CLI_OIDC_ENABLED, "1")
   assert.equal(env.PYTHON_KEYRING_BACKEND, "vibe_file_keyring.FileKeyring", "the file keyring is selected (bug #841)")
-  assert.ok((env.PYTHONPATH ?? "").includes(".vibe"), "the keyring backend is importable")
+  assert.ok(
+    (env.PYTHONPATH ?? "").includes("src"),
+    "the keyring backend is importable from the plugin's own src directory (shipped, not hand-provisioned)",
+  )
   assert.equal(env.VIBE_FILE_KEYRING_PATH, namedAccount.credentials, "the login writes DIRECTLY to the account's store")
 })
 
