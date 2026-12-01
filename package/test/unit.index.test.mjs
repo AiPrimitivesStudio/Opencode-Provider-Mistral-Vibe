@@ -46,8 +46,10 @@ function mockContext({ workspaceID, saved, connection, options } = {}) {
     options: options ?? { python: vibePython() },
     storage: {
       // "update" carries a recent lastCheck: the 24h gate stays closed in
-      // tests, keeping the suite hermetic (no real registry fetch).
-      get: async (key) => (key === "catalog" ? saved : key === "update" ? { lastCheck: Date.now() } : undefined),
+      // tests, keeping the suite hermetic (no real registry fetch). Catalog
+      // keys are per-account (catalog:<providerId>).
+      get: async (key) =>
+        key.startsWith("catalog") ? saved : key === "update" ? { lastCheck: Date.now() } : undefined,
       set: async (key, value) => calls.storageSet.push({ key, value }),
     },
     provider: {
@@ -124,7 +126,10 @@ test("setup registers the provider, integration and sdk hook, then refreshes", a
     assert.equal(ctx.calls.reloads, 1, "refresh must reload the provider")
     assert.ok(ctx.calls.status.length >= 1, "refresh must report connection status")
     assert.equal(ctx.calls.status.at(-1).status, undefined, "authenticated catalog must clear needs_auth")
-    assert.ok(ctx.calls.storageSet.some((entry) => entry.key === "catalog"))
+    assert.ok(
+      ctx.calls.storageSet.some((entry) => entry.key === "catalog:mistral-vibe"),
+      "the catalog is stored under the account-scoped key",
+    )
   } finally {
     await teardown()
   }
@@ -385,6 +390,81 @@ test("the opencode-mistral-vibe-version command steers the version report into t
       _setLatestFetcher(undefined)
     }
   } finally {
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+// --- multi-account (plan-multi-account.md T4) ---
+
+test("setup registers one provider, integration and hook per account", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: {
+      python: vibePython(),
+      accounts: [{ name: "Mistral Vibe", main: true }, { name: "Mistral Vibe (Work)" }],
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // provider.reload() re-invokes the transform (the mock's reload runs the
+    // editor again), so adds accumulate per refresh: the DISTINCT provider
+    // set is the invariant.
+    const ids = [...new Set(ctx.calls.adds.map((entry) => entry.info.id))].sort()
+    assert.deepEqual(ids, ["mistral-vibe", "mistral-vibe-work"])
+    const names = new Map(ctx.calls.adds.map((entry) => [entry.info.id, entry.info.name]))
+    assert.equal(names.get("mistral-vibe"), "Mistral Vibe")
+    assert.equal(names.get("mistral-vibe-work"), "Mistral Vibe (Work)")
+    const hookScopes = ctx.calls.hooks.map((entry) => entry.options.providerID).sort()
+    assert.deepEqual(
+      hookScopes,
+      ["mistral-vibe", "mistral-vibe-work"],
+      "one sdk hook per account, scoped to its provider",
+    )
+    assert.equal(ctx.calls.integrationUpdate.id, "mistral-vibe-work", "the integration transform covers every account")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("each account's catalog is stored under its own key, never cross-written", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(() => ctx.calls.storageSet.length >= 2, { timeoutMs: 20_000 })
+    const keys = ctx.calls.storageSet.map((entry) => entry.key).sort()
+    assert.deepEqual(keys, ["catalog:mistral-vibe-a", "catalog:mistral-vibe-b"])
+    const statuses = ctx.calls.status.map((entry) => entry.integrationID).sort()
+    assert.deepEqual(statuses, ["mistral-vibe-a", "mistral-vibe-b"], "each account gets its own connection status")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the sdk hook routes each provider's models to its own account's executor", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const hookA = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-a")
+    const hookB = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-b")
+    assert.ok(hookA && hookB, "both accounts' hooks are registered")
+    const eventA = { package: "@opencode/vibe-agent", sdk: undefined }
+    const eventB = { package: "@opencode/vibe-agent", sdk: undefined }
+    hookA.hook(eventA)
+    hookB.hook(eventB)
+    assert.ok(eventA.sdk && eventB.sdk)
+    const modelA = eventA.sdk.languageModel("zai-glm-5-3-flash")
+    const modelB = eventB.sdk.languageModel("zai-glm-5-3-flash")
+    assert.notStrictEqual(modelA.execute, modelB.execute, "each account's model carries its own bridge executor")
+  } finally {
+    await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
   }
 })

@@ -71,3 +71,66 @@ test("config.ts never reads the environment - options and defaults are the only 
   const source = readFileSync(fileURLToPath(new URL("../src/config.ts", import.meta.url)), "utf8")
   assert.equal(/process\.env/.test(source), false)
 })
+
+// --- accounts schema (multi-account, plan-multi-account.md T2) ---
+
+test("resolveConfig() with no accounts yields the single default account (bit-for-bit today)", () => {
+  const config = resolveConfig({})
+  assert.equal(config.accounts.length, 1)
+  const [account] = config.accounts
+  assert.equal(account.name, "Mistral Vibe")
+  assert.equal(account.id, "mistral-vibe")
+  assert.equal(account.main, true)
+  assert.equal(account.credentials, undefined, "the default account uses the ORIGINAL store - no derived file")
+})
+
+test("resolveConfig() derives ids and credential files from account names", () => {
+  const config = resolveConfig({ accounts: [{ name: "Mistral Vibe", main: true }, { name: "Mistral Vibe (Work)" }] })
+  assert.equal(config.accounts.length, 2)
+  const [main, work] = config.accounts
+  assert.equal(main.id, "mistral-vibe")
+  assert.equal(main.main, true)
+  assert.equal(main.credentials, undefined)
+  assert.equal(work.id, "mistral-vibe-work", "a slug already starting with mistral-vibe is not double-prefixed")
+  assert.equal(work.main, false)
+  assert.match(
+    work.credentials,
+    /[\\/]file_keyring\.mistral-vibe-work\.json$/,
+    "credential file named by the slug, beside the original",
+  )
+  assert.ok(work.credentials.includes(".vibe"), "the credential file lives next to the original in ~/.vibe")
+})
+
+test("resolveConfig() prefixes short account names for the provider id", () => {
+  const config = resolveConfig({ accounts: [{ name: "Work" }] })
+  assert.equal(config.accounts[0].id, "mistral-vibe-work")
+  assert.match(config.accounts[0].credentials, /file_keyring\.work\.json$/)
+})
+
+test("resolveConfig() rejects duplicate derived provider ids loudly", () => {
+  assert.throws(
+    () => resolveConfig({ accounts: [{ name: "Work" }, { name: "mistral vibe work" }] }),
+    (error) => /mistral-vibe-work/.test(error.message),
+  )
+})
+
+test("resolveConfig() rejects more than one main account loudly", () => {
+  assert.throws(
+    () =>
+      resolveConfig({
+        accounts: [
+          { name: "A", main: true },
+          { name: "B", main: true },
+        ],
+      }),
+    (error) => /main/.test(error.message),
+  )
+})
+
+test("resolveConfig() rejects an empty accounts list loudly", () => {
+  assert.throws(() => resolveConfig({ accounts: [] }))
+})
+
+test("resolveConfig() rejects blank account names", () => {
+  assert.throws(() => resolveConfig({ accounts: [{ name: "  " }] }))
+})

@@ -195,6 +195,29 @@ def main():
         _asyncio.run(bridge.oidc_with_diagnosis(_oidc_ok(), "https://x.example")) == 42,
     )
 
+    # 15. The no-credential message names the account credential store when
+    #     VIBE_FILE_KEYRING_PATH is set, so a failed account self-identifies
+    #     (multi-account: which store came up empty must be visible).
+    _original15 = os.environ.get("VIBE_FILE_KEYRING_PATH")
+    os.environ["VIBE_FILE_KEYRING_PATH"] = "C:/vibe/file_keyring.work.json"
+    try:
+        message = bridge.no_credential_message()
+        check("no-credential message names the account store", "file_keyring.work.json" in message, message)
+        check("account store message keeps the real login hint", "--setup" in message, message)
+    finally:
+        if _original15 is None:
+            del os.environ["VIBE_FILE_KEYRING_PATH"]
+        else:
+            os.environ["VIBE_FILE_KEYRING_PATH"] = _original15
+
+    _original15b = os.environ.pop("VIBE_FILE_KEYRING_PATH", None)
+    try:
+        message = bridge.no_credential_message()
+        check("no store path named when the env is unset", "file_keyring.work.json" not in message, message)
+    finally:
+        if _original15b is not None:
+            os.environ["VIBE_FILE_KEYRING_PATH"] = _original15b
+
     # 12. Rate-limit response headers must cross the wire so OpenCode can
     #     honor Mistral's Retry-After: allowlisted names only, lowercased,
     #     with the request URL. Nothing else from the response crosses -

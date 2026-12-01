@@ -131,3 +131,18 @@ test("resolvePython() resolves the discovered compatible runtime", async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// --- per-account env (multi-account T3) ---
+
+test("environment() injects the account credential store only for named accounts", () => {
+  const base = JSON.parse(environment())
+  assert.equal(base.VIBE_FILE_KEYRING_PATH, undefined, "no account = zero delta, the original store")
+  const named = JSON.parse(
+    environment({ name: "Work", id: "mistral-vibe-work", main: false, credentials: "C:/x/file_keyring.work.json" }),
+  )
+  assert.equal(named.VIBE_FILE_KEYRING_PATH, "C:/x/file_keyring.work.json")
+  assert.equal(named.VIBE_CLI_OIDC_ENABLED, "1", "the rest of the child env is untouched")
+  assert.equal(named.PYTHON_KEYRING_BACKEND, "vibe_file_keyring.FileKeyring")
+  const main = JSON.parse(environment({ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }))
+  assert.equal(main.VIBE_FILE_KEYRING_PATH, undefined, "the main account uses the ORIGINAL store - no env override")
+})
