@@ -29,15 +29,15 @@ You are logged in, so you are nearly done: `/connect` -> **Mistral Vibe** -> **U
 
 ### Starting fresh with Vibe
 
-There is no Vibe on this machine yet, so the plugin installs its own pinned runtime in the background on first load - give that a moment. Then log in:
+There is no Vibe on this machine yet, so the plugin installs its own pinned runtime in the background on first load - give that a moment. Then log in with the plugin's command, which works everywhere.
 
-- **macOS / Linux** - run the login command once from a terminal, exactly as the connection status names it (the plugin-managed vibe binary):
+Run `/opencode-mistral-vibe:login Mistral Vibe` inside OpenCode - it works on every platform, opens the browser sign-in, and confirms in the session when the login lands. On Windows this is the way: a bare `vibe --setup` in a terminal fails there (the OIDC browser-login bug, mistral-vibe#841) - the plugin ships the fix (details below).
+
+Prefer a terminal? On macOS/Linux you can also run the plugin-managed vibe binary directly:
 
 ```sh
 ~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
 ```
-
-- **Windows** - use the plugin's command instead: `/opencode-mistral-vibe:login Mistral Vibe` inside OpenCode. A bare `vibe --setup` in a terminal fails on Windows (the OIDC browser-login bug, mistral-vibe#841) - the plugin ships the fix and launches the browser login with it (details below). It opens the same sign-in page and confirms in the session when the login lands.
 
 Either way it opens a browser to sign in to Mistral and stores the credential once in `~/.vibe` (shared with the vibe CLI, should you ever install it). Then `/connect` -> **Mistral Vibe** -> pick a model in `/models`, and start prompting.
 
