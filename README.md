@@ -23,23 +23,17 @@ opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#ma
 
 Then, inside OpenCode:
 
-### Already using the vibe CLI
+### Option 1: Already using the vibe CLI
 
 You are logged in, so you are nearly done: `/connect` -> **Mistral Vibe** -> **Use Vibe login** -> pick a model in `/models`. Credentials are read at request time, so models work immediately - no reconnect needed. (The connection badge may still read not-logged-in until the next refresh; reconnecting once simply clears it sooner.)
 
-### Starting fresh with Vibe
+### Option 2: Starting fresh with Vibe
 
 There is no Vibe on this machine yet, so the plugin installs its own pinned runtime in the background on first load - give that a moment. Then log in with the plugin's command, which works everywhere.
 
 Run `/opencode-mistral-vibe:login Mistral Vibe` inside OpenCode - it works on every platform, opens the browser sign-in, and confirms in the session when the login lands. On Windows this is the way: a bare `vibe --setup` in a terminal fails there (the OIDC browser-login bug, mistral-vibe#841) - the plugin ships the fix (details below).
 
-Prefer a terminal? On macOS/Linux you can also run the plugin-managed vibe binary directly:
-
-```sh
-~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
-```
-
-Either way it opens a browser to sign in to Mistral and stores the credential once in `~/.vibe` (shared with the vibe CLI, should you ever install it). Then `/connect` -> **Mistral Vibe** -> pick a model in `/models`, and start prompting.
+It opens a browser to sign in to Mistral and stores the credential once in `~/.vibe` (shared with the vibe CLI, should you ever install it). Then `/connect` -> **Mistral Vibe** -> pick a model in `/models`, and start prompting. Prefer doing it from a terminal? That path - and why it must not be used on Windows - is in the [docs](docs/reference.md#manual-login).
 
 ### Adding another account
 
