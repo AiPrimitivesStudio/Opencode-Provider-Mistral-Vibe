@@ -75,7 +75,7 @@ export function _setLatestFetcher(substitute: (() => Promise<string | undefined>
 }
 
 /**
- * The on-demand version report (the /opencode-mistral-vibe-version command):
+ * The on-demand version report (the /opencode-mistral-vibe:version command):
  * installed vs latest plus the upgrade command. Deliberately outside every
  * gate - the user asked - and honest about an unreachable registry without
  * dressing it up as an error.

@@ -115,7 +115,7 @@ original store is never in their flow.
 You never run `vibe --setup` by hand for a named account - the plugin owns the
 flow:
 
-1. `/opencode-mistral-vibe-login <account>` inside OpenCode (the account
+1. `/opencode-mistral-vibe:login <account>` inside OpenCode (the account
    name is matched case-insensitively; the command with no argument lists the
    configured accounts).
 2. The plugin launches the runtime-local `vibe --setup` with the file-keyring

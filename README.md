@@ -43,7 +43,7 @@ runtime in the background on first load - give that a moment. Then log in:
 ```
 
 - **Windows** - use the plugin's command instead:
-  `/opencode-mistral-vibe-login Mistral Vibe` inside OpenCode. A bare
+  `/opencode-mistral-vibe:login Mistral Vibe` inside OpenCode. A bare
   `vibe --setup` in a terminal fails on Windows (the OIDC browser-login bug,
   mistral-vibe#841) - the plugin ships the fix and launches the browser
   login with it (details below). It opens the same sign-in page and
@@ -136,7 +136,7 @@ its own provider - its own model catalog, its own connection status in
 - Every other account gets its own credential file, derived from its name -
   your current login is never touched.
 - **Onboarding is the plugin's job, not yours.** Run
-  `/opencode-mistral-vibe-login Work` inside OpenCode: a browser opens, you
+  `/opencode-mistral-vibe:login Work` inside OpenCode: a browser opens, you
   sign in as the _Work_ account, and the login is written directly to Work's
   own store - no backup/restore dance, nothing else on the machine changes.
   The plugin confirms in the session when it lands; on Windows it also
@@ -160,7 +160,7 @@ so a bare `vibe --setup` always fails there. **This plugin ships the fix** -
 a file-based keyring backend that is part of the package itself (nothing to
 install by hand) - and every login it performs launches the browser setup
 with that backend selected: the first login
-(`/opencode-mistral-vibe-login <account>`) and every added account alike.
+(`/opencode-mistral-vibe:login <account>`) and every added account alike.
 If you already have a working `~/.vibe` login, nothing changes for you.
 
 ## Update notifications
@@ -169,7 +169,7 @@ When a newer version of the plugin is available, the plugin tells you - at
 most once every 30 days per client you use (CLI, desktop app or website). The
 toast shows the new version and the upgrade command; the desktop app adds an
 Upgrade button. Set `updateCheck: false` to silence all of it. On demand, the
-`/opencode-mistral-vibe-version` command shows the installed version, the
+`/opencode-mistral-vibe:version` command shows the installed version, the
 latest on npm and the upgrade command.
 
 ## When something fails

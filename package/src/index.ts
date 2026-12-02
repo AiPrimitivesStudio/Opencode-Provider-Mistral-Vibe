@@ -202,7 +202,7 @@ export default Plugin.define({
     // by hand): backup-by-copy -> user login -> harvest -> restore.
     await ctx.command.transform((editor) => {
       editor.add({
-        name: "opencode-mistral-vibe-version",
+        name: "opencode-mistral-vibe:version",
         description: "Show the installed and latest opencode-mistral-vibe versions",
         execute: async (input) => {
           const text = await versionReport()
@@ -215,7 +215,7 @@ export default Plugin.define({
         },
       })
       editor.add({
-        name: "opencode-mistral-vibe-login",
+        name: "opencode-mistral-vibe:login",
         description: "Add a Mistral Vibe account's login via the guided harvest",
         execute: async (input) => {
           const steer = (text: string) =>
@@ -223,7 +223,7 @@ export default Plugin.define({
           const wanted = input.prompt.text.trim()
           const names = config.accounts.map((account) => account.name).join(", ")
           if (!wanted) {
-            await steer(`Usage: /opencode-mistral-vibe-login <account>. Configured accounts: ${names}.`)
+            await steer(`Usage: /opencode-mistral-vibe:login <account>. Configured accounts: ${names}.`)
             return
           }
           const account = config.accounts.find(
@@ -235,7 +235,7 @@ export default Plugin.define({
           }
           if (account.main) {
             await steer(
-              `"${account.name}" is the main account. Running /opencode-mistral-vibe-login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin launches the setup with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`,
+              `"${account.name}" is the main account. Running /opencode-mistral-vibe:login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin launches the setup with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`,
             )
             void onboardLogin(account).then(
               async (result) => {
@@ -245,7 +245,7 @@ export default Plugin.define({
                 } else {
                   await steer(
                     `Timed out waiting for the login for "${account.name}". Nothing was changed. ` +
-                      `Run /opencode-mistral-vibe-login ${account.name} again when ready.`,
+                      `Run /opencode-mistral-vibe:login ${account.name} again when ready.`,
                   )
                 }
               },
@@ -275,7 +275,7 @@ export default Plugin.define({
               } else {
                 await steer(
                   `Timed out waiting for the login for "${account.name}". Nothing was changed - your current login was never touched. ` +
-                    `Run /opencode-mistral-vibe-login ${account.name} again when ready.`,
+                    `Run /opencode-mistral-vibe:login ${account.name} again when ready.`,
                 )
               }
             },

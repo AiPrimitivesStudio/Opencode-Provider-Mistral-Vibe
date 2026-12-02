@@ -364,14 +364,14 @@ test("setup() resolves configuration from context.options - the only config path
   }
 })
 
-test("the opencode-mistral-vibe-version command steers the version report into the session", async () => {
+test("the opencode-mistral-vibe:version command steers the version report into the session", async () => {
   const { _setLatestFetcher } = await import("../src/update.ts")
   _setLatestFetcher(async () => "99.0.0")
   try {
     const ctx = mockContext({ connection: CONNECTION })
     const teardown = await plugin.setup(ctx)
     try {
-      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe-version")
+      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:version")
       assert.ok(command, "the version command must be registered under its full plugin-prefixed name")
       const invocation = {
         sessionID: "ses_test",
@@ -469,7 +469,7 @@ test("the sdk hook routes each provider's models to its own account's executor",
   }
 })
 
-test("the opencode-mistral-vibe-login command launches the setup itself for a named account", async () => {
+test("the opencode-mistral-vibe:login command launches the setup itself for a named account", async () => {
   const { _setLoginDeps } = await import("../src/accounts.ts")
   let reads = 0
   const launches = []
@@ -492,7 +492,7 @@ test("the opencode-mistral-vibe-login command launches the setup itself for a na
     })
     const teardown = await plugin.setup(ctx)
     try {
-      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe-login")
+      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:login")
       assert.ok(command, "the guided login command is registered")
       await command.execute({ sessionID: "ses_test", prompt: { text: "Work" }, delivery: "steer" })
       assert.ok(ctx.calls.prompts.length >= 1, "the command steers its guidance into the session")
@@ -545,7 +545,7 @@ test("the login command onboards the main account into the original store (no VI
     })
     const teardown = await plugin.setup(ctx)
     try {
-      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe-login")
+      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:login")
       await command.execute({ sessionID: "ses_test", prompt: { text: "Mistral Vibe" }, delivery: "steer" })
       assert.match(ctx.calls.prompts[0].text, /main account/, "the main account is named")
       await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })

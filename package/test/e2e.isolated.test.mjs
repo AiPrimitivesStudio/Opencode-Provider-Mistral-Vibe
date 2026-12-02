@@ -31,7 +31,7 @@ test("the staged plugin registers and answers a real completion in an isolated s
       // The un-onboarded account has no credential store yet: its catalog is
       // empty, so its provider is pruned from the model list until the
       // onboarding harvest lands its credential (pin the current behavior;
-      // the /opencode-mistral-vibe-login flow materializes it afterwards).
+      // the /opencode-mistral-vibe:login flow materializes it afterwards).
       const work = models.json.data.filter((model) => model.providerID === "mistral-vibe-work")
       assert.equal(work.length, 0, "an un-onboarded account has no models until its credential exists")
 
