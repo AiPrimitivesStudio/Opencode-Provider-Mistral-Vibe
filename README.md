@@ -37,7 +37,7 @@ It opens a browser to sign in to Mistral and stores the credential once in `~/.v
 
 ### Adding another account
 
-A second Vibe plan? Each configured account becomes its own provider. Adding one is a one-line `accounts` entry in the plugin options. Run `/opencode-mistral-vibe:login Work` inside OpenCode and sign in when the browser opens - details in the [docs](docs/reference.md#multiple-accounts).
+A second Vibe plan? Each configured account becomes its own provider. Adding one is a one-line `accounts` entry in the plugin options. Run `/opencode-mistral-vibe:login Work` inside OpenCode and sign in when the browser opens - details in the [docs](docs/reference.md#multiple-accounts). From two configured accounts on, a `mistral-vibe-auto` provider also appears and picks the account per request (remaining budget + rate-limit awareness) - [the details](docs/reference.md#auto-provider).
 
 Pin a version by pointing at a tag instead of the branch (`#v1.0.0::path:package`), or ride the newest release with `#latest` - it moves with every release. A tag install stays on the version it resolved until you run `opencode plugin update`; `#main` follows the branch instead.
 
@@ -71,7 +71,7 @@ All configuration lives in your OpenCode config file (`opencode.json` or `openco
 
 ## Multiple accounts
 
-One plugin, several Vibe accounts: list them under `accounts` and each becomes its own provider - its own model catalog, its own connection status in `/connect`, billed to its own plan. Onboard a new one with `/opencode-mistral-vibe:login <account>`; the `main` account keeps the original `~/.vibe` login and your current login is never touched. Store naming, the onboarding flow and the per-account rules: [docs/reference.md](docs/reference.md#multiple-accounts).
+One plugin, several Vibe accounts: list them under `accounts` and each becomes its own provider - its own model catalog, its own connection status in `/connect`, billed to its own plan. Onboard a new one with `/opencode-mistral-vibe:login <account>`; the `main` account keeps the original `~/.vibe` login and your current login is never touched. From two accounts on, a derived `mistral-vibe-auto` provider also appears: it lists every account's models once and picks the account per request by remaining budget and rate-limit headroom - [the details](docs/reference.md#auto-provider). Store naming, the onboarding flow and the per-account rules: [docs/reference.md](docs/reference.md#multiple-accounts).
 
 ## Windows: the OIDC browser-login fix
 

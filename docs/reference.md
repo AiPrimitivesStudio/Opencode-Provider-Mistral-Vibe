@@ -39,7 +39,7 @@ Every option is optional; this is the complete list:
 | `basePython`  | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present)                                          |
 | `autoInstall` | `true`           | Install the pinned runtime automatically when nothing compatible exists                                            |
 | `updateCheck` | `true`           | Check npm for plugin updates and notify when a newer version exists                                                |
-| `accounts`    | single default   | Vibe accounts: `[{ "name": "...", "main": true }]` - one provider per account (see [Multiple accounts](#multiple-accounts)) |
+| `accounts`    | single default   | Vibe accounts: `[{ "name": "...", "main": true }]` - one provider per account, plus the derived auto provider from two accounts on (see [Multiple accounts](#multiple-accounts) and [Auto provider](#auto-provider)) |
 
 `Personal` (the `main` account) uses the original `~/.vibe` login; `Work` gets its own credential store and appears as its own provider. Without `accounts`, the plugin is the single-account setup against the original store. Runtime resolution, the bootstrap, the auto-install boundary and process behavior: the sections below. Naming, the onboarding flow and the per-account rules: [Multiple accounts](#multiple-accounts).
 
@@ -151,6 +151,24 @@ flow:
 
 For the main account the same command performs the original login (into the
 original store) with the same Windows keyring environment.
+
+### Auto provider
+
+With two or more accounts configured, one more provider appears next to them: **Mistral Vibe Auto** (`mistral-vibe-auto`). It exists only from two accounts on - with zero or one account there is no auto provider - and it has no options of its own: it is derived entirely from `accounts`, so it appears, updates and disappears with that list.
+
+Its model list is the union of the accounts' catalogs: only the models an account is actually authenticated for, deduplicated by model id, recomputed on every refresh.
+
+Each request through it is served by the account the auto selector picks. The ranking is remaining Vibe plan budget first - the account with the most budget left serves - then rate-limit history: an account that just answered 429 cools down and is skipped whenever another viable account exists.
+
+The budget is read from the account itself: the bridge fetches `billing/budget` under that account's own credential, so no key or token ever leaves the bridge. Budgets are fetched at setup, refreshed every 5 minutes, and lazily whenever an account's budget is stale.
+
+A failed budget fetch never breaks serving: the last good budget stays in use, the real cause is logged with its HTTP status, and the account keeps serving - ranked as budget-blind, which makes it lowest priority while it stays usable.
+
+A 429 cooldown lasts as long as Mistral asked for (the forwarded `Retry-After`, clamped to between 1 second and 15 minutes, 60 seconds when Mistral sends none). If every model-bearing account is cooling down at once, the one whose cooldown ends soonest serves anyway - so a 429 that keeps recurring surfaces to you unmasked instead of being hidden behind the rotation.
+
+Catalogs stay fresh without a restart: every account's catalog refreshes every 30 minutes, and when you request a model no account currently offers, the selector triggers one extra refresh (rate-limited to once per 60 seconds), retries selection once with the fresh catalogs, and only then surfaces the real error if the model exists nowhere.
+
+None of this costs anything: budget and catalog requests are not completions, so the auto provider's housekeeping spends zero tokens against your plans.
 
 ### An account that is not onboarded yet
 
