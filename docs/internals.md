@@ -58,6 +58,8 @@ Each configured account is a fully separate vertical slice, keyed off
   backup/restore dance an earlier design used is gone by construction.
 - An un-onboarded account serves no models, so its provider is absent from
   the model list until its credential lands (pinned by `e2e.isolated`).
+- **The auto selector** (`src/auto.ts`, pure, no options): from two accounts on it registers `mistral-vibe-auto` with the deduped union of the accounts' authenticated catalogs, keeps a per-account in-process state store (last budget, last budget error, 429 cooldowns - wiped by `resetAutoState()` on plugin setup and teardown), and routes each auto request through the selected account's bridge executor, so it reuses the per-account prewarm pool unchanged.
+- **Budget and 429 awareness ride existing paths**: the selector's ranking input is a `type: "budget"` bridge request per account (`billing/budget` under that account's own OIDC credential, refreshed at setup, every 5 minutes and lazily when stale, failures recorded with their real cause), 429s are intercepted in `process.ts`'s error path (`noteRateLimit`, clamping the forwarded Retry-After to 1 s-15 min, default 60 s), and catalog freshness is the shared 30-minute per-account refresh plus one refresh-and-reselect when no account offers the requested model (rate-limited to once per 60 s).
 
 ## Cost reporting
 
