@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { copyFileSync, mkdirSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { environment } from "../src/process.ts"
 import { runBridge } from "./helpers.mjs"
 
@@ -76,7 +76,10 @@ test("a generate against the empty store names THE account's store in the real e
 test("a credential placed in the redirected store fully authenticates (per-store selection)", async () => {
   const fresh = join(tmpdir(), `vibe-e2e-copy-${process.pid}`)
   mkdirSync(fresh, { recursive: true })
-  const original = join(process.env.USERPROFILE ?? "", ".vibe", "file_keyring.json")
+  // homedir(), never process.env.USERPROFILE: that variable only exists on
+  // Windows, and its absence collapsed this to a relative ".vibe/..." path
+  // (ENOENT) on the Linux e2e runner.
+  const original = join(homedir(), ".vibe", "file_keyring.json")
   const store = join(fresh, "file_keyring.json")
   let ran = false
   try {

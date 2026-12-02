@@ -133,4 +133,13 @@ jobs:
         working-directory: package
         run: node --import ./test/loader.mjs --experimental-transform-types --test test/e2e.isolated.test.mjs
 
+      # Only when a suite failed: run the real bridge against a copy of the
+      # main store and print the REAL cause of a remote-catalog/auth failure
+      # (never-mask). The probe costs nothing; the one-token generate spends
+      # ~$0.002, and only if the chain is healthy enough to complete at all.
+      - name: Diagnose the remote chain (only on failure; prints the real cause)
+        if: failure()
+        working-directory: package
+        run: node --import ./test/loader.mjs --experimental-transform-types --test test/bridge.diagnose.test.mjs
+
       # The runner is ephemeral; the stores are never uploaded as artifacts.
