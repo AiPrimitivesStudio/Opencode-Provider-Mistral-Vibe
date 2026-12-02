@@ -1,5 +1,6 @@
-# Ruff configuration - lints the Python bridge and its test helpers.
-# Run from the repo root: ruff check package
+# Ruff configuration - lints the Python bridge and its test helpers (all of
+# which live in this package). Lives with the package, next to tsconfig and
+# the other tool configs; run from package/: ruff check .
 line-length = 120
 
 [lint]

@@ -43,11 +43,12 @@ They are the same commands locally, and both formatters fail on drift
 instead of fixing it in CI - run the `--write` variants before pushing:
 
 ```sh
+# run from package/ (the npm workspace; the ruff config sits there too)
 npm run format:check  # REQUIRED: JS/TS formatting (prettier; fix: npm run format)
 npm run typecheck      # REQUIRED: tsc --noEmit
 npm run test:unit      # REQUIRED: offline unit suite, no API spend
 npm run coverage:unit  # REQUIRED: c8 gate >= 85% lines AND >= 85% branches
-ruff check .           # REQUIRED: Python lint (pip install ruff; config in ruff.toml)
+ruff check .           # REQUIRED: Python lint (config: ruff.toml, same folder)
 ruff format --check .  # REQUIRED: Python formatting (fix: ruff format .)
 npm run lint           # REQUIRED: JS/TS lint (eslint; config in eslint.config.mjs)
 ```
@@ -118,7 +119,7 @@ One line per unit of performed work:
 - ends with ` (SEMVER_...)` - exactly one token per line:
 
 | Token in the changes line | Release it declares |
-|---------------------------|---------------------|
+| ------------------------- | ------------------- |
 | `SEMVER_MAJOR`            | a major release     |
 | `SEMVER_MINOR`            | a minor release     |
 | `SEMVER_PATCH`            | a patch release     |
@@ -131,7 +132,7 @@ Rules:
 - **`SEMVER_NONE` never bumps anything.** Use it for work that does not
   affect the published package - pipeline, repository or documentation
   infrastructure. It is excluded from release notes, and a release range
-  whose changes lines are *all* `SEMVER_NONE` produces no release at all.
+  whose changes lines are _all_ `SEMVER_NONE` produces no release at all.
 - Tokens **only count inside changes lines** - prose is ignored, and a
   standalone token line is rejected, so intent is never silently dropped.
 - Type prefixes are a readability convention only - the token alone decides
