@@ -51,6 +51,66 @@ plugin then fails loudly instead of silently using an incompatible runtime.
 - `VIBE_HOME` is honored by Vibe itself for user configuration and
   authentication.
 
+## Multiple accounts
+
+The `accounts` option turns one plugin into several independent Vibe
+providers. Configuration shape:
+
+```json
+"accounts": [{ "name": "Personal", "main": true }, { "name": "Work" }]
+```
+
+- **At most one account** may set `main: true` - the account that uses the
+  original `~/.vibe` login. More than one is a startup error naming them.
+- Absent `accounts` entirely = the single default account, which is exactly
+  that original store. Nothing about the single-account setup changes.
+- Each account becomes a provider with id `mistral-vibe-<slug>` (a name that
+  already starts with `mistral-vibe` is not double-prefixed; the main account
+  keeps the bare `mistral-vibe` id). Two accounts deriving the same id are a
+  startup error - give them distinct names.
+
+### Credential file naming
+
+| Account        | Store                                                         |
+| -------------- | ------------------------------------------------------------- |
+| main / default | `~/.vibe/file_keyring.json` (the original - never overridden) |
+| named          | `~/.vibe/file_keyring.<slug>.json`                            |
+
+The slug is the account name lowercased with every non-alphanumeric run
+collapsed to a single hyphen (`"Work"` -> `work`, `"Side Project"` ->
+`side-project`). Named accounts read and write **only** their own file; the
+original store is never in their flow.
+
+### The onboarding flow
+
+You never run `vibe --setup` by hand for a named account - the plugin owns the
+flow:
+
+1. `/opencode-mistral-vibe-login <account>` inside OpenCode (the account
+   name is matched case-insensitively; the command with no argument lists the
+   configured accounts).
+2. The plugin launches the runtime-local `vibe --setup` with the file-keyring
+   environment (`PYTHON_KEYRING_BACKEND` + the backend that ships with the
+   plugin on `PYTHONPATH` - on Windows a bare setup in a terminal fails with
+   WinError 1783, mistral-vibe#841) and `VIBE_FILE_KEYRING_PATH` pointing
+   directly at the account's own store.
+3. A browser opens; you sign in as **that** account. The tokens land in the
+   account's own file - no backup, no restore, nothing else is touched.
+4. The plugin polls the store (up to 10 minutes) and confirms in the session:
+   the account is added, and reconnecting it in `/connect` loads its models.
+   On timeout or error it says so and changes nothing - re-running the
+   command is safe at any time.
+
+For the main account the same command performs the original login (into the
+original store) with the same Windows keyring environment.
+
+### An account that is not onboarded yet
+
+A configured account whose credential file does not exist yet has no models
+to serve, so its provider stays out of `/connect` and the model list until
+its login lands. That is expected, not a bug - run the login command and it
+appears.
+
 ## Troubleshooting
 
 ### Errors are never masked

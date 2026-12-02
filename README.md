@@ -95,7 +95,8 @@ All configuration lives in your OpenCode config file (`opencode.json` or
         "uv": "C:/path/to/uv.exe",
         "basePython": "C:/path/to/python.exe",
         "autoInstall": true,
-        "updateCheck": true
+        "updateCheck": true,
+        "accounts": [{ "name": "Personal", "main": true }, { "name": "Work" }]
       }
     }
   ]
@@ -104,18 +105,46 @@ All configuration lives in your OpenCode config file (`opencode.json` or
 
 Every option is optional; this is the complete list:
 
-| Option | Default | What it does |
-|---|---|---|
-| `python` | discovery | An explicit interpreter path for the bridge, used as-is |
-| `vibePath` | discovery | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`) |
-| `prewarm` | `true` | Keep one idle bridge with Vibe already imported (~0.6 s faster per request); `false` starts cold for every request |
-| `uv` | `uv` on PATH | The `uv` binary used to create the managed runtime's venv |
-| `basePython` | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present) |
-| `autoInstall` | `true` | Install the pinned runtime automatically when nothing compatible exists |
-| `updateCheck` | `true` | Check npm for plugin updates and notify when a newer version exists |
+| Option        | Default          | What it does                                                                                                       |
+| ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `python`      | discovery        | An explicit interpreter path for the bridge, used as-is                                                            |
+| `vibePath`    | discovery        | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`)                                               |
+| `prewarm`     | `true`           | Keep one idle bridge with Vibe already imported (~0.6 s faster per request); `false` starts cold for every request |
+| `uv`          | `uv` on PATH     | The `uv` binary used to create the managed runtime's venv                                                          |
+| `basePython`  | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present)                                          |
+| `autoInstall` | `true`           | Install the pinned runtime automatically when nothing compatible exists                                            |
+| `updateCheck` | `true`           | Check npm for plugin updates and notify when a newer version exists                                                |
+| `accounts`    | single default   | Vibe accounts: `[{ "name": "...", "main": true }]` - one provider per account (see below)                          |
 
 Runtime resolution, the bootstrap, the auto-install boundary and process
 behavior: see [docs/reference.md](docs/reference.md).
+
+## Multiple accounts
+
+One plugin, several Vibe accounts: list them under `accounts` and each becomes
+its own provider - its own model catalog, its own connection status in
+`/connect`, billed to its own plan.
+
+- At most one account sets `main: true`; it uses the original `~/.vibe` login.
+  With no `accounts` at all you get exactly that one default account - the
+  plugin behaves as a single-account setup, credentials untouched.
+- Every other account gets its own credential file, derived from its name -
+  your current login is never touched.
+- **Onboarding is the plugin's job, not yours.** Run
+  `/opencode-mistral-vibe-login Work` inside OpenCode: a browser opens, you
+  sign in as the _Work_ account, and the login is written directly to Work's
+  own store - no backup/restore dance, nothing else on the machine changes.
+  The plugin confirms in the session when it lands; on Windows it also
+  launches the setup with the environment a bare `vibe --setup` lacks (the
+  Credential Manager bug, mistral-vibe#841).
+- An account appears in `/connect` once its login exists: until it is
+  onboarded, its provider has no models to show.
+- Then `/connect` -> **Work** -> pick a model.
+
+Names are matched case-insensitively by the login command; two names that
+derive the same provider id are rejected at startup with a clear error.
+Store naming and the onboarding flow in detail:
+[docs/reference.md](docs/reference.md#multiple-accounts).
 
 ## Update notifications
 
@@ -135,10 +164,10 @@ diagnostics log: see [docs/reference.md](docs/reference.md#troubleshooting).
 
 ## Documentation
 
-| Doc | What is inside |
-|---|---|
-| [docs/reference.md](docs/reference.md) | Runtime resolution, bootstrap and auto-install boundary, process behavior, all troubleshooting (errors, rate limits, diagnostics log) |
-| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), cost reporting, scope and limitations, development and tests |
+| Doc                                    | What is inside                                                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [docs/reference.md](docs/reference.md) | Runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (credential naming, the onboarding flow), all troubleshooting (errors, rate limits, diagnostics log) |
+| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (provider-per-account, the pool, the credential contract), cost reporting, scope and limitations, development and tests |
 
 ## License
 
