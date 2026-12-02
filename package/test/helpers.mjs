@@ -67,7 +67,7 @@ export async function runBridge(request, { env, timeoutMs = 60_000 } = {}) {
     child.on("close", (code) => {
       clearTimeout(timer)
       const terminal = events.at(-1)
-      if (code !== 0 || !terminal || !["catalog", "result", "error"].includes(terminal.type)) {
+      if (code !== 0 || !terminal || !["catalog", "result", "error", "budget"].includes(terminal.type)) {
         reject(
           new Error(
             `bridge exited unexpectedly (code=${code}, last=${terminal?.type}). stderr: ${stderr.slice(0, 2000)}`,
