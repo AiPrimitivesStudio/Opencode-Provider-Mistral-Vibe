@@ -7,6 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { StringDecoder } from "node:string_decoder"
 import { APICallError } from "@ai-sdk/provider"
+import { noteRateLimit } from "./auto.js"
 import { resolveConfig, type Account, type ResolvedConfig } from "./config.js"
 import { Event } from "./protocol.js"
 import {
@@ -293,6 +294,10 @@ export async function run(request: object, emit: (event: Event) => void, signal:
             // schedule (which honors it), 401/402 classify as auth/quota.
             // The request body never rides along (privacy). Failures
             // without an HTTP status stay plain Errors.
+            // 429 observation: the account that served the call records its
+            // retry-after-aware cooldown (auto.ts) so auto selection can
+            // steer away - keyed exactly like the warm pool's accountKey.
+            if (event.status === 429) noteRateLimit(account?.id ?? "default", event.headers)
             throw event.status === undefined
               ? new Error(event.message)
               : new APICallError({
@@ -304,7 +309,7 @@ export async function run(request: object, emit: (event: Event) => void, signal:
                   isRetryable: true,
                 })
           }
-          terminal = event.type === "catalog" || event.type === "result"
+          terminal = event.type === "catalog" || event.type === "result" || event.type === "budget"
           emit(event)
         } catch (error) {
           // Schema errors may include response values; do not expose them.
