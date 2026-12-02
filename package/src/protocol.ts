@@ -33,6 +33,16 @@ export const Event = z.discriminatedUnion("type", [
     headers: z.record(z.string(), z.string()).optional(),
     url: z.string().optional(),
   }),
+  // Terminal answer to a {"type": "budget"} request: the Vibe plan budget
+  // snapshot (usage_percentage out of initial_budget), with currency and the
+  // reset instant passed through verbatim when the API provides them.
+  z.object({
+    type: z.literal("budget"),
+    usage_percentage: z.number(),
+    initial_budget: z.number(),
+    currency: z.string().optional(),
+    reset_at: z.union([z.string(), z.number()]).optional(),
+  }),
   z.object({
     type: z.literal("result"),
     parts: z.array(

@@ -67,6 +67,51 @@ RESULT = {
     },
 }
 
+BUDGET = {
+    "type": "budget",
+    "usage_percentage": 42.5,
+    "initial_budget": 10,
+    "currency": "USD",
+    "reset_at": 1798761599,
+}
+
+EXTRA_MODEL = {
+    "id": "mistral-large-3",
+    "name": "Mistral Large 3",
+    "context": 128000,
+    "output": 8192,
+    "images": False,
+    "efforts": ["low", "high"],
+    "authenticated": True,
+}
+
+# Counts the catalog-appears probes served by THIS process; the file-backed
+# path below makes the count deterministic across the pool's cold spawns and
+# warm workers.
+catalog_probes = 0
+
+
+def next_catalog_probe():
+    """Probe index of a catalog-appears request (0 = the first probe).
+
+    File-backed (FAKE_BRIDGE_CATALOG_COUNTER_FILE) when the test provides a
+    counter file, so the count survives process boundaries; otherwise in-process.
+    """
+    global catalog_probes
+    counter_file = os.environ.get("FAKE_BRIDGE_CATALOG_COUNTER_FILE")
+    if counter_file:
+        try:
+            with open(counter_file) as handle:
+                count = int(handle.read().strip() or "0")
+        except (OSError, ValueError):
+            count = 0
+        with open(counter_file, "w") as handle:
+            handle.write(str(count + 1))
+        return count
+    count = catalog_probes
+    catalog_probes += 1
+    return count
+
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
@@ -131,11 +176,30 @@ elif scenario == "hang":
     import time
 
     time.sleep(600)
+elif scenario == "budget-error":
+    send(
+        {
+            "type": "error",
+            "message": "SDKError: API error occurred: Status 403. Body: {'code': '2002'}",
+            "status": 403,
+            "url": "https://api.mistral.ai/v1/billing/budget",
+        }
+    )
+elif scenario == "env-echo":
+    send(dict(RESULT, parts=[{"type": "text", "text": os.environ.get("VIBE_FILE_KEYRING_PATH", "<unset>")}]))
+elif scenario == "catalog-appears":
+    if next_catalog_probe() == 0:
+        send(CATALOG)
+    else:
+        send(dict(CATALOG, models=CATALOG["models"] + [EXTRA_MODEL]))
 elif scenario == "stream":
     send({"type": "reasoning", "text": "thinking"})
     send({"type": "text", "text": "Hel"})
     send({"type": "text", "text": "lo"})
     send(RESULT)
 else:
-    send(CATALOG if request.get("type") == "probe" else RESULT)
+    if request.get("type") == "budget":
+        send(BUDGET)
+    else:
+        send(CATALOG if request.get("type") == "probe" else RESULT)
 sys.stdout.flush()
