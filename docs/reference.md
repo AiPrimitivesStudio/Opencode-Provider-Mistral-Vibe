@@ -90,6 +90,16 @@ plugin then fails loudly instead of silently using an incompatible runtime.
 - `VIBE_HOME` is honored by Vibe itself for user configuration and
   authentication.
 
+### Manual login
+
+For those who prefer the terminal, macOS/Linux users can log in by running the plugin-managed vibe binary directly, exactly as the connection status names it:
+
+```sh
+~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
+```
+
+On Windows a bare `vibe --setup` ALWAYS fails (the OIDC browser-login bug, mistral-vibe#841 - Windows Credential Manager rejects the token blob) - use the plugin's command `/opencode-mistral-vibe:login <account>` instead on every platform; it launches the setup with the fix the plugin ships and confirms in the session.
+
 ## Multiple accounts
 
 The `accounts` option turns one plugin into several independent Vibe providers - each with its own model catalog, its own connection status in `/connect`, billed to its own plan. The full setup example is in [Configuration](#configuration); the option's shape:
