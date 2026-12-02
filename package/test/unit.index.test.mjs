@@ -19,6 +19,7 @@ configure({
 })
 
 const plugin = (await import("../src/index.ts")).default
+const { autoState, recordBudget } = await import("../src/auto.ts")
 
 function mockContext({ workspaceID, saved, connection, options } = {}) {
   const calls = {
@@ -408,17 +409,17 @@ test("setup registers one provider, integration and hook per account", async () 
   try {
     // provider.reload() re-invokes the transform (the mock's reload runs the
     // editor again), so adds accumulate per refresh: the DISTINCT provider
-    // set is the invariant.
+    // set is the invariant - one per account plus the derived auto provider.
     const ids = [...new Set(ctx.calls.adds.map((entry) => entry.info.id))].sort()
-    assert.deepEqual(ids, ["mistral-vibe", "mistral-vibe-work"])
+    assert.deepEqual(ids, ["mistral-vibe", "mistral-vibe-auto", "mistral-vibe-work"])
     const names = new Map(ctx.calls.adds.map((entry) => [entry.info.id, entry.info.name]))
     assert.equal(names.get("mistral-vibe"), "Mistral Vibe")
     assert.equal(names.get("mistral-vibe-work"), "Mistral Vibe (Work)")
     const hookScopes = ctx.calls.hooks.map((entry) => entry.options.providerID).sort()
     assert.deepEqual(
       hookScopes,
-      ["mistral-vibe", "mistral-vibe-work"],
-      "one sdk hook per account, scoped to its provider",
+      ["mistral-vibe", "mistral-vibe-auto", "mistral-vibe-work"],
+      "one sdk hook per account plus the derived auto hook, scoped to their providers",
     )
     assert.equal(ctx.calls.integrationUpdate.id, "mistral-vibe-work", "the integration transform covers every account")
   } finally {
@@ -563,5 +564,336 @@ test("the login command onboards the main account into the original store (no VI
     }
   } finally {
     _setLoginDeps(undefined)
+  }
+})
+
+// --- the derived auto provider (plan-auto-provider.md T5) ---
+
+test("the two-account config registers the derived auto provider with the deduped authenticated union", async () => {
+  const savedA = {
+    type: "catalog",
+    version: "t",
+    source: "cache",
+    models: [
+      { id: "shared-model", name: "Shared", context: 5, output: 5, images: false, efforts: [], authenticated: true },
+      { id: "only-a-model", name: "Only A", context: 5, output: 5, images: false, efforts: [], authenticated: true },
+    ],
+  }
+  const savedB = {
+    type: "catalog",
+    version: "t",
+    source: "cache",
+    models: [
+      { id: "shared-model", name: "Shared", context: 5, output: 5, images: false, efforts: [], authenticated: true },
+      { id: "unauth-model", name: "Unauth", context: 5, output: 5, images: false, efforts: [], authenticated: false },
+    ],
+  }
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  ctx.storage.get = async (key) =>
+    key === "catalog:mistral-vibe-a"
+      ? savedA
+      : key === "catalog:mistral-vibe-b"
+        ? savedB
+        : key === "update"
+          ? { lastCheck: Date.now() }
+          : undefined
+  const teardown = await plugin.setup(ctx)
+  try {
+    const autoAdds = ctx.calls.adds.filter((entry) => entry.info.id === "mistral-vibe-auto")
+    assert.ok(autoAdds.length >= 2, "the auto provider must be registered and re-registered on every reload")
+    assert.equal(autoAdds[0].info.name, "Mistral Vibe Auto")
+    assert.equal(autoAdds[0].info.package, "aisdk:@opencode/vibe-agent")
+    // Config order A then B, first-wins dedupe by model id, authenticated
+    // entries only: shared-model comes from A, only-a-model joins from A, B's
+    // duplicate copy and the unauthenticated model do not.
+    assert.deepEqual(
+      autoAdds[0].models.map((model) => model.id),
+      ["shared-model", "only-a-model"],
+    )
+    // The union recomputes on every reload - no separate storage: after the
+    // probe refresh the saved-only model is gone and the probe catalog is in.
+    const refreshed = autoAdds.at(-1)
+    assert.ok(
+      refreshed.models.some((model) => model.id === "fake-model"),
+      "the probe catalog feeds the union",
+    )
+    assert.ok(!refreshed.models.some((model) => model.id === "only-a-model"), "no stale union survives a reload")
+    const shared = refreshed.models.find((model) => model.id === "zai-glm-5-3-flash")
+    assert.equal(shared.cost[0].input, 0.15, "the union's models carry the shared per-model mapping")
+    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
+    assert.ok(autoHook, "a third sdk hook is registered scoped to mistral-vibe-auto")
+    assert.equal(autoHook.kind, "sdk")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the single-account config registers no auto provider and no auto hook", async () => {
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    assert.ok(
+      !ctx.calls.adds.some((entry) => entry.info.id === "mistral-vibe-auto"),
+      "no auto provider without 2+ accounts",
+    )
+    assert.ok(
+      !ctx.calls.hooks.some((entry) => entry.options.providerID === "mistral-vibe-auto"),
+      "no auto hook without 2+ accounts",
+    )
+    assert.equal(ctx.calls.hooks.length, 1, "only the account's own sdk hook")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the auto provider serves each request through the budget-winning account's bridge environment", async () => {
+  const saved = {
+    type: "catalog",
+    version: "3.1.3",
+    source: "cache",
+    models: [
+      {
+        id: "zai-glm-5-3-flash",
+        name: "GLM Flash",
+        context: 2000,
+        output: 200,
+        images: false,
+        efforts: [],
+        authenticated: true,
+      },
+    ],
+  }
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    saved,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // The setup-time budget fetch lands first; seed the ranking once it did.
+    await poll(
+      () => autoState("mistral-vibe-a").budget !== undefined && autoState("mistral-vibe-b").budget !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the setup-time budget fetch" },
+    )
+    recordBudget("mistral-vibe-a", { remaining: 1 }, Date.now())
+    recordBudget("mistral-vibe-b", { remaining: 999 }, Date.now())
+    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
+    assert.ok(autoHook, "the auto sdk hook must be registered")
+    const event = { package: "@opencode/vibe-agent", sdk: undefined }
+    autoHook.hook(event)
+    assert.ok(event.sdk, "the auto hook must install an sdk")
+    const model = event.sdk.languageModel("zai-glm-5-3-flash")
+    process.env.FAKE_BRIDGE_SCENARIO = "env-echo"
+    const result = await model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })
+    const text = result.content.find((part) => part.type === "text")?.text
+    assert.ok(
+      text?.includes("file_keyring.b.json"),
+      `the budget-winning account B must serve through its own bridge environment, got: ${text}`,
+    )
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("a budget fetch answered without a budget event records the real cause", async () => {
+  process.env.FAKE_BRIDGE_SCENARIO = "stream"
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(
+      () =>
+        autoState("mistral-vibe-a").budgetError !== undefined && autoState("mistral-vibe-b").budgetError !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the budget-less answer to be recorded" },
+    )
+    assert.match(autoState("mistral-vibe-a").budgetError.message, /no budget/)
+    assert.ok(autoState("mistral-vibe-a").budgetFailures >= 1, "the failure count grows")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the 30-minute catalog tick refreshes every account's catalog and teardown clears it", async () => {
+  const { _setCatalogTick, CATALOG_REFRESH_MS } = await import("../src/index.ts")
+  let trigger
+  let registeredMs = 0
+  let cleared = false
+  _setCatalogTick((callback, ms) => {
+    registeredMs = ms
+    trigger = callback
+    return { unref() {}, clear: () => (cleared = true) }
+  })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    assert.equal(registeredMs, 30 * 60 * 1000, "the tick is registered at the 30-minute cadence")
+    assert.equal(registeredMs, CATALOG_REFRESH_MS)
+    const reloadsBefore = ctx.calls.reloads
+    const storedBefore = ctx.calls.storageSet.length
+    trigger()
+    await poll(() => ctx.calls.reloads >= reloadsBefore + 2, {
+      timeoutMs: 20_000,
+      intervalMs: 25,
+      label: "the tick's refresh of both accounts",
+    })
+    const stored = ctx.calls.storageSet.slice(storedBefore).map((entry) => entry.key)
+    assert.ok(
+      stored.includes("catalog:mistral-vibe-a") && stored.includes("catalog:mistral-vibe-b"),
+      "the tick must refresh every configured account's catalog",
+    )
+  } finally {
+    await teardown()
+    _setCatalogTick(undefined)
+  }
+  assert.equal(cleared, true, "teardown must clear the catalog tick")
+})
+
+test("the auto provider refreshes the catalogs and retries a model that appears only after the refresh", async () => {
+  const counterFile = join(tmpdir(), `vibe-catalog-counter-${process.pid}.json`)
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(
+      () => autoState("mistral-vibe-a").budget !== undefined && autoState("mistral-vibe-b").budget !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the setup-time budget fetch" },
+    )
+    recordBudget("mistral-vibe-a", { remaining: 1 }, Date.now())
+    recordBudget("mistral-vibe-b", { remaining: 999 }, Date.now())
+    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
+    assert.ok(autoHook, "the auto sdk hook must be registered")
+    const event = { package: "@opencode/vibe-agent", sdk: undefined }
+    autoHook.hook(event)
+    const model = event.sdk.languageModel("mistral-large-3")
+    // The model is in neither account's catalog yet; catalog-appears serves it
+    // from the second catalog-appears request on (the counter file makes the
+    // count deterministic across the pool's cold spawns).
+    writeFileSync(counterFile, "0")
+    process.env.FAKE_BRIDGE_SCENARIO = "catalog-appears"
+    process.env.FAKE_BRIDGE_CATALOG_COUNTER_FILE = counterFile
+    const storedBefore = ctx.calls.storageSet.length
+    const events = []
+    await model.execute({ type: "probe" }, (emitted) => events.push(emitted), AbortSignal.timeout(30_000))
+    const served = events.find((emitted) => emitted.type === "catalog")
+    assert.ok(served, "the retried request must be served after the refresh")
+    assert.ok(
+      served.models.some((entry) => entry.id === "mistral-large-3"),
+      "the serving catalog must be the refreshed one that now offers the model",
+    )
+    const stored = ctx.calls.storageSet.slice(storedBefore).map((entry) => entry.key)
+    assert.ok(
+      stored.includes("catalog:mistral-vibe-a") && stored.includes("catalog:mistral-vibe-b"),
+      "the refresh-on-missing-model must have refreshed both accounts' catalogs",
+    )
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+    delete process.env.FAKE_BRIDGE_CATALOG_COUNTER_FILE
+    rmSync(counterFile, { force: true })
+  }
+})
+
+test("a model no account offers surfaces the original never-masked error", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
+    assert.ok(autoHook, "the auto sdk hook must be registered")
+    const event = { package: "@opencode/vibe-agent", sdk: undefined }
+    autoHook.hook(event)
+    const model = event.sdk.languageModel("kimi-k2")
+    const reloadsBefore = ctx.calls.reloads
+    await assert.rejects(
+      model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }),
+      (error) =>
+        error.message ===
+        'No configured Mistral Vibe account offers model "kimi-k2" (mistral-vibe-auto). ' +
+          "Configured accounts: mistral-vibe-a, mistral-vibe-b.",
+    )
+    assert.ok(
+      ctx.calls.reloads >= reloadsBefore + 2,
+      "the refresh-on-missing-model ran before the original error surfaced",
+    )
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("a model offered but unauthenticated everywhere counts as absent for the auto provider", async () => {
+  process.env.FAKE_BRIDGE_SCENARIO = "unauthenticated-catalog"
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
+    assert.ok(autoHook, "the auto sdk hook must be registered")
+    const event = { package: "@opencode/vibe-agent", sdk: undefined }
+    autoHook.hook(event)
+    const model = event.sdk.languageModel("fake-model")
+    await assert.rejects(
+      model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }),
+      (error) =>
+        error.message ===
+        'No configured Mistral Vibe account offers model "fake-model" (mistral-vibe-auto). ' +
+          "Configured accounts: mistral-vibe-a, mistral-vibe-b.",
+    )
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the tick's refresh failures log the real cause and never break the tick", async () => {
+  const { _setCatalogTick } = await import("../src/index.ts")
+  let trigger
+  _setCatalogTick((callback) => {
+    trigger = callback
+    return { unref() {}, clear() {} }
+  })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  ctx.storage.set = async () => {
+    throw new Error("storage exploded")
+  }
+  const logged = []
+  const originalError = console.error
+  console.error = (...args) => logged.push(args.map((value) => String(value)).join(" "))
+  try {
+    trigger()
+    const deadline = Date.now() + 20_000
+    while (!logged.some((line) => line.includes("storage exploded")) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.ok(
+      logged.some((line) => line.includes("storage exploded")),
+      `the real cause must be logged, got: ${JSON.stringify(logged)}`,
+    )
+  } finally {
+    console.error = originalError
+    await teardown()
+    _setCatalogTick(undefined)
   }
 })
