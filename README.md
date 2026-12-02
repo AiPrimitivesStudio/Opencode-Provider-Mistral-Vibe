@@ -33,21 +33,26 @@ clears it sooner.)
 ### Starting fresh with Vibe
 
 There is no Vibe on this machine yet, so the plugin installs its own pinned
-runtime in the background on first load - give that a moment. Then run the
-login command once from a terminal, exactly as the connection status names it
-(the plugin-managed vibe binary):
+runtime in the background on first load - give that a moment. Then log in:
+
+- **macOS / Linux** - run the login command once from a terminal, exactly as
+  the connection status names it (the plugin-managed vibe binary):
 
 ```sh
-# Windows
-"%USERPROFILE%\.config\opencode\mistral-vibe-runtime\<pinned version>\Scripts\vibe.exe" --setup
-# macOS / Linux
 ~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
 ```
 
-It opens a browser to sign in to Mistral and stores the credential once in
-`~/.vibe` (shared with the vibe CLI, should you ever install it). Then
-`/connect` -> **Mistral Vibe** -> pick a model in `/models`, and start
-prompting.
+- **Windows** - use the plugin's command instead:
+  `/opencode-mistral-vibe-login Mistral Vibe` inside OpenCode. A bare
+  `vibe --setup` in a terminal fails on Windows (the OIDC browser-login bug,
+  mistral-vibe#841) - the plugin ships the fix and launches the browser
+  login with it (details below). It opens the same sign-in page and
+  confirms in the session when the login lands.
+
+Either way it opens a browser to sign in to Mistral and stores the
+credential once in `~/.vibe` (shared with the vibe CLI, should you ever
+install it). Then `/connect` -> **Mistral Vibe** -> pick a model in
+`/models`, and start prompting.
 
 Pin a version by pointing at a tag instead of the branch
 (`#v1.0.0::path:package`), or ride the newest release with `#latest` - it moves
@@ -146,6 +151,18 @@ derive the same provider id are rejected at startup with a clear error.
 Store naming and the onboarding flow in detail:
 [docs/reference.md](docs/reference.md#multiple-accounts).
 
+## Windows: the OIDC browser-login fix
+
+On Windows, the stock Vibe OIDC browser login cannot store its credential:
+Windows Credential Manager rejects the OIDC token blob (WinError 1783,
+[mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)),
+so a bare `vibe --setup` always fails there. **This plugin ships the fix** -
+a file-based keyring backend that is part of the package itself (nothing to
+install by hand) - and every login it performs launches the browser setup
+with that backend selected: the first login
+(`/opencode-mistral-vibe-login <account>`) and every added account alike.
+If you already have a working `~/.vibe` login, nothing changes for you.
+
 ## Update notifications
 
 When a newer version of the plugin is available, the plugin tells you - at
@@ -164,10 +181,10 @@ diagnostics log: see [docs/reference.md](docs/reference.md#troubleshooting).
 
 ## Documentation
 
-| Doc                                    | What is inside                                                                                                                                                                                    |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [docs/reference.md](docs/reference.md) | Runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (credential naming, the onboarding flow), all troubleshooting (errors, rate limits, diagnostics log) |
-| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (provider-per-account, the pool, the credential contract), cost reporting, scope and limitations, development and tests |
+| Doc                                    | What is inside                                                                                                                                                                                                                                     |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [docs/reference.md](docs/reference.md) | Configuration (incl. the multi-account example), runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (credential naming, the onboarding flow), all troubleshooting (errors, rate limits, diagnostics log) |
+| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (provider-per-account, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                  |
 
 ## License
 
