@@ -10,7 +10,7 @@ stdio: OpenCode keeps ownership of the agent loop, Vibe keeps ownership of
 transport and credentials, and the only thing that leaves the machine is the
 HTTPS call Mistral's own Vibe adapter makes - metered against your plan.
 
-The plugin reuses Vibe's runtime *library code* (the same Python modules the
+The plugin reuses Vibe's runtime _library code_ (the same Python modules the
 `vibe` CLI calls into), never the `vibe` CLI binary itself. Concretely, per
 model request:
 
@@ -28,6 +28,36 @@ model request:
   credits instead of a raw API budget.
 - Cancellation terminates only the bridge process belonging to that request.
 - OpenCode HTTP hooks do not intercept Python's model requests.
+
+## Multiple accounts
+
+Each configured account is a fully separate vertical slice, keyed off
+`config.ts`'s `Account` normalization:
+
+- **One provider per account**: `index.ts` registers a `Provider` per account
+  (`mistral-vibe-<slug>`; the main account keeps the bare `mistral-vibe` id)
+  and one sdk hook per account, scoped to that provider id - every model of
+  that provider runs through **its** account's bridge executor. Catalogs,
+  connection status and `refresh` are per-account too.
+- **The pool is keyed by account**: one idle prewarmed worker per account
+  (`process.ts`); accounts never share workers, and an env-identity
+  comparison guards reuse within an account.
+- **The credential contract is `VIBE_FILE_KEYRING_PATH`**: a named account's
+  bridge and onboarding run with the variable pointing at that account's own
+  store (`~/.vibe/file_keyring.<slug>.json`). The main/default account gets
+  **no override** - the original `~/.vibe/file_keyring.json`. `VIBE_HOME` is
+  deliberately **not** used to relocate credentials: Vibe's fallback to the
+  original store is hardcoded, so it cannot isolate accounts.
+- **The file-keyring backend ships with the plugin**
+  (`src/vibe_file_keyring.py`), selected via `PYTHON_KEYRING_BACKEND` with
+  the plugin's own `src/` on `PYTHONPATH` - the Windows Credential Manager
+  blob limit fix (mistral-vibe#841) has no hand-provisioned dependency. The
+  onboarding flow (`accounts.ts` `onboardLogin`) launches `vibe --setup`
+  with the same environment plus the account's `VIBE_FILE_KEYRING_PATH`,
+  polls the store directly, and never touches any other file - the
+  backup/restore dance an earlier design used is gone by construction.
+- An un-onboarded account serves no models, so its provider is absent from
+  the model list until its credential lands (pinned by `e2e.isolated`).
 
 ## Cost reporting
 

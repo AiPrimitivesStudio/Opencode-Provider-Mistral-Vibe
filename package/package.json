@@ -33,8 +33,7 @@
     "./gui-experimental": "./src/gui.ts"
   },
   "files": [
-    "src/*.ts",
-    "src/bridge.py",
+    "src",
     "README.md",
     "LICENSE"
   ],
