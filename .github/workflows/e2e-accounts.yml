@@ -25,17 +25,6 @@ name: 02 - E2E Accounts (optional)
 # - The bridge's crash dump is redacted by design and lands on the ephemeral
 #   runner only.
 # - No step ever echoes the secrets; the guard step checks emptiness only.
-#
-# CREDENTIAL FRESHNESS (why a dispatch can fail with "Platform credential is
-# reauthentication_required"): the secrets are SNAPSHOTS of the local OIDC
-# stores, and Mistral's refresh tokens rotate on every use - each local
-# refresh invalidates the snapshot. Re-sync right before dispatching, then
-# dispatch immediately (the run finishes well within the access token's
-# lifetime, so the runner never needs to refresh - a refresh ON THE RUNNER
-# would rotate the token away from the local machine and invalidate the local
-# login):
-#   uv run --with pynacl python scripts/update-e2e-secret.py        # main
-#   uv run --with pynacl python scripts/update-e2e-secret.py --work # + work
 
 on:
   workflow_dispatch:
