@@ -28,6 +28,28 @@ import { readFileSync as _readFileSync } from "node:fs"
 function writeRead(path) {
   return _readFileSync(path, "utf8").trim()
 }
+
+// The standby worker boots WHILE the request runs (prewarm is fired at
+// acquire time), so its pid file is normally written before run() resolves -
+// but under load the standby can be slower than the request. A one-shot read
+// then returns STALE content from an earlier test and the assertions compare
+// the wrong pids (exactly the CI flake this helper eliminates): reading the
+// standby registration must WAIT for it. `previous` (optional) waits for a
+// pid OTHER than the given one - two standbys share one warm file.
+const warmFileDefault = process.env.FAKE_BRIDGE_WARM_PID_FILE
+async function waitForWarmPid(path, previous) {
+  const start = Date.now()
+  for (;;) {
+    try {
+      const pid = parseInt(_readFileSync(path, "utf8").trim(), 10)
+      if (Number.isInteger(pid) && pid !== previous) return pid
+    } catch {}
+    if (Date.now() - start > 5000) {
+      throw new Error(`the standby worker did not register its pid within 5s (${path})`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
 const collect = () => {
   const events = []
   return { events, emit: (event) => events.push(event) }
@@ -186,35 +208,29 @@ test("run() rejects when the Python executable cannot start", async () => {
 })
 
 test("a prewarmed worker is reused by the next generate request", async () => {
-  const first = collect()
-  await run(generate(), first.emit, new AbortController().signal)
-  const coldPid = readPid()
-  const warmPidFile = process.env.FAKE_BRIDGE_WARM_PID_FILE
-  // The standby worker spawned after the first request registers its pid.
-  const warmPid = await new Promise((resolve) => {
-    const start = Date.now()
-    const timer = setInterval(() => {
-      try {
-        resolve(parseInt(_readFileSync(warmPidFile, "utf8").trim(), 10))
-        clearInterval(timer)
-      } catch {
-        if (Date.now() - start > 5000) {
-          clearInterval(timer)
-          resolve(null)
-        }
-      }
-    }, 50)
-  })
-  assert.ok(warmPid, "prewarm worker must register its pid")
-  assert.notEqual(warmPid, coldPid)
+  // A per-test warm file: the read below must observe THIS test's standby,
+  // never stale content from an earlier test's standby.
+  const warmPidFile = join(tempDirs[tempDirs.length - 1], "warm.pid")
+  process.env.FAKE_BRIDGE_WARM_PID_FILE = warmPidFile
+  try {
+    const first = collect()
+    await run(generate(), first.emit, new AbortController().signal)
+    const coldPid = readPid()
+    // The standby worker spawned for the next request registers its pid.
+    const warmPid = await waitForWarmPid(warmPidFile)
+    assert.ok(warmPid, "prewarm worker must register its pid")
+    assert.notEqual(warmPid, coldPid)
 
-  const second = collect()
-  await run(generate(), second.emit, new AbortController().signal)
-  assert.equal(readPid(), warmPid, "second request must reuse the warm worker")
+    const second = collect()
+    await run(generate(), second.emit, new AbortController().signal)
+    assert.equal(readPid(), warmPid, "second request must reuse the warm worker")
 
-  const third = collect()
-  await run(generate(), third.emit, new AbortController().signal)
-  assert.notEqual(readPid(), warmPid, "third request takes the next warm worker")
+    const third = collect()
+    await run(generate(), third.emit, new AbortController().signal)
+    assert.notEqual(readPid(), warmPid, "third request takes the next warm worker")
+  } finally {
+    process.env.FAKE_BRIDGE_WARM_PID_FILE = warmFileDefault
+  }
 })
 
 test("changing the environment discards the warm worker", async () => {
@@ -320,20 +336,27 @@ test("the prewarm pool keeps one worker per account with no cross-account reuse"
   const accountB = { name: "B", id: "mistral-vibe-b", main: false, credentials: join(tmpdir(), "b.json") }
   const request = (pidFile) => ({ type: "generate", scenario: "stream", pidFile, messages: [], tools: [] })
   const pidOf = (path) => parseInt(writeRead(path), 10)
-  const warmPid = () => parseInt(writeRead(process.env.FAKE_BRIDGE_WARM_PID_FILE), 10)
   const dir = tempDirs[tempDirs.length - 1]
+  // One warm file per test, observed through waitForWarmPid: a one-shot read
+  // raced the standby's boot and compared stale content (the CI flake).
+  const warmPidFile = join(dir, "warm.pid")
+  process.env.FAKE_BRIDGE_WARM_PID_FILE = warmPidFile
+  try {
+    // First run per account: cold spawn + that account's standby registers.
+    await run(request(join(dir, "a1.pid")), collect().emit, new AbortController().signal, accountA)
+    const standbyA = await waitForWarmPid(warmPidFile)
+    await run(request(join(dir, "b1.pid")), collect().emit, new AbortController().signal, accountB)
+    // Both accounts share this file; wait for the pid that is NOT A's standby.
+    const standbyB = await waitForWarmPid(warmPidFile, standbyA)
+    assert.notEqual(standbyA, standbyB, "each account gets its own standby worker")
 
-  // First run per account: cold spawn + that account's standby registers.
-  await run(request(join(dir, "a1.pid")), collect().emit, new AbortController().signal, accountA)
-  const standbyA = warmPid()
-  await run(request(join(dir, "b1.pid")), collect().emit, new AbortController().signal, accountB)
-  const standbyB = warmPid()
-  assert.notEqual(standbyA, standbyB, "each account gets its own standby worker")
-
-  // Second run per account: must REUSE that account's own standby - not the
-  // other account's, and not a fresh cold spawn.
-  await run(request(join(dir, "a2.pid")), collect().emit, new AbortController().signal, accountA)
-  assert.equal(pidOf(join(dir, "a2.pid")), standbyA, "account A reuses ITS standby")
-  await run(request(join(dir, "b2.pid")), collect().emit, new AbortController().signal, accountB)
-  assert.equal(pidOf(join(dir, "b2.pid")), standbyB, "account B reuses ITS standby")
+    // Second run per account: must REUSE that account's own standby - not the
+    // other account's, and not a fresh cold spawn.
+    await run(request(join(dir, "a2.pid")), collect().emit, new AbortController().signal, accountA)
+    assert.equal(pidOf(join(dir, "a2.pid")), standbyA, "account A reuses ITS standby")
+    await run(request(join(dir, "b2.pid")), collect().emit, new AbortController().signal, accountB)
+    assert.equal(pidOf(join(dir, "b2.pid")), standbyB, "account B reuses ITS standby")
+  } finally {
+    process.env.FAKE_BRIDGE_WARM_PID_FILE = warmFileDefault
+  }
 })
