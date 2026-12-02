@@ -42,11 +42,19 @@ test("environment() injects the OIDC/keyring variables the bridge needs", () => 
   assert.ok(existsSync(join(pluginSrc, "vibe_file_keyring.py")), "the backend must ship in the plugin's src")
 })
 
-test("environment() no longer depends on ~/.vibe/pylibs", () => {
+test("environment() puts the plugin's own src FIRST on PYTHONPATH (the shipped backend wins)", () => {
   const env = JSON.parse(environment())
   const entries = env.PYTHONPATH.split(delimiter)
-  const stray = entries.filter((path) => path.includes(join(".vibe", "pylibs")))
-  assert.equal(stray.length, 0, `the hand-provisioned pylibs path must be gone, got: ${stray}`)
+  const pluginSrc = fileURLToPath(new URL("../src/", import.meta.url))
+  const ourIndex = entries.findIndex((path) => samePath(path, pluginSrc))
+  assert.ok(ourIndex >= 0, "the plugin's src must be on PYTHONPATH")
+  const pylibsIndex = entries.findIndex((path) => path.includes(join(".vibe", "pylibs")))
+  if (pylibsIndex >= 0) {
+    assert.ok(
+      ourIndex < pylibsIndex,
+      `the shipped backend (src) must take precedence over any inherited pylibs: [${entries}]`,
+    )
+  }
 })
 
 test("environment() forces UTF-8 for Python children", () => {
