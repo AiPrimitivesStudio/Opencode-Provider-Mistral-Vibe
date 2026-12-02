@@ -416,6 +416,67 @@ def main():
         bridge.crash_dump_path = original_path_fn
         __import__("shutil").rmtree(rot_dir, ignore_errors=True)
 
+    # 16. The budget parser turns one billing/budget payload into the bridge's
+    #     budget event. vibe_budget is read first, api_budget is the fallback
+    #     (the same reading mistral-usage uses); usage_percentage and
+    #     initial_budget must both be finite numbers - a malformed response is
+    #     a real ValueError naming them, never a defaulted or masked figure.
+    payload = {
+        "vibe_budget": {"usage_percentage": 42.5, "initial_budget": 10, "currency": "USD", "reset_at": 1798761599}
+    }
+    event = bridge.budget_event(payload)
+    check(
+        "budget happy path is the exact typed event",
+        event
+        == {
+            "type": "budget",
+            "usage_percentage": 42.5,
+            "initial_budget": 10,
+            "currency": "USD",
+            "reset_at": 1798761599,
+        },
+        event,
+    )
+    event = bridge.budget_event({"api_budget": {"usage_percentage": 7, "initial_budget": 30}})
+    check("api_budget is the fallback shape", event["usage_percentage"] == 7 and event["initial_budget"] == 30, event)
+    check("absent currency stays absent", "currency" not in event, event)
+    check("absent reset_at stays absent", "reset_at" not in event, event)
+    payload = {
+        "vibe_budget": {
+            "usage_percentage": 1,
+            "initial_budget": 2,
+            "currency": "EUR",
+            "reset_at": "2026-12-31T00:00:00Z",
+        },
+        "api_budget": {"usage_percentage": 9, "initial_budget": 9},
+    }
+    event = bridge.budget_event(payload)
+    check("vibe_budget wins over api_budget", event["usage_percentage"] == 1 and event["initial_budget"] == 2, event)
+    check("string reset_at passes through verbatim", event["reset_at"] == "2026-12-31T00:00:00Z", event)
+    check("string currency passes through verbatim", event["currency"] == "EUR", event)
+
+    malformed = [
+        ("empty payload", {}),
+        ("empty detail", {"vibe_budget": {}}),
+        ("missing usage_percentage", {"vibe_budget": {"initial_budget": 10}}),
+        ("missing initial_budget", {"vibe_budget": {"usage_percentage": 42.5}}),
+        ("null usage_percentage", {"vibe_budget": {"usage_percentage": None, "initial_budget": 10}}),
+        ("string usage_percentage", {"vibe_budget": {"usage_percentage": "42.5", "initial_budget": 10}}),
+        ("boolean initial_budget", {"vibe_budget": {"usage_percentage": 42.5, "initial_budget": True}}),
+        ("nan usage_percentage", {"vibe_budget": {"usage_percentage": float("nan"), "initial_budget": 10}}),
+        ("infinite initial_budget", {"vibe_budget": {"usage_percentage": 42.5, "initial_budget": float("infinity")}}),
+    ]
+    for name, payload in malformed:
+        try:
+            bridge.budget_event(payload)
+            check(f"malformed budget payload raises the real ValueError: {name}", False, "no ValueError raised")
+        except ValueError as error:
+            check(
+                f"malformed budget payload raises the real ValueError: {name}",
+                str(error) == "Budget response must include finite usage_percentage and initial_budget",
+                str(error),
+            )
+
     if failures:
         print(f"FAILED: {len(failures)}")
         sys.exit(1)

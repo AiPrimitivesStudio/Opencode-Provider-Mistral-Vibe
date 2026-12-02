@@ -6,6 +6,7 @@ leave this process. This adapter targets mistral-vibe 3.1.x's Python interfaces.
 
 import asyncio
 import json
+import math
 import os
 import pathlib
 import re
@@ -141,6 +142,41 @@ def extract_oidc_token(extra_headers):
     return value[len("Bearer ") :]
 
 
+# The budget read is one small first-party GET; the same 10 s bound the TS
+# side applies to budget fetches keeps a hung platform from stalling it.
+BUDGET_TIMEOUT_S = 10
+BUDGET_PATH = "billing/budget"
+
+
+def _finite_number(value):
+    """True for a plain int/float that is finite (bools never count)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def budget_event(payload):
+    """Validate one billing/budget payload into the bridge's budget event.
+
+    Pure so the parser is testable in isolation. vibe_budget is read first and
+    api_budget is the fallback (the same reading mistral-usage uses); the two
+    budget figures must both be present and finite - a malformed response
+    raises ValueError with the real cause instead of inventing a figure.
+    currency and reset_at pass through verbatim when they are plain strings or
+    numbers; anything else the API might add stays out of the event.
+    """
+    detail = payload.get("vibe_budget") or payload.get("api_budget") or {}
+    usage = detail.get("usage_percentage")
+    initial = detail.get("initial_budget")
+    if not _finite_number(usage) or not _finite_number(initial):
+        raise ValueError("Budget response must include finite usage_percentage and initial_budget")
+    event = {"type": "budget", "usage_percentage": usage, "initial_budget": initial}
+    if isinstance(detail.get("currency"), str):
+        event["currency"] = detail["currency"]
+    reset_at = detail.get("reset_at")
+    if isinstance(reset_at, (str, int, float)) and not isinstance(reset_at, bool):
+        event["reset_at"] = reset_at
+    return event
+
+
 async def main():
     release = version("mistral-vibe")
     if not release.startswith("3.1."):
@@ -186,6 +222,35 @@ async def main():
     # belong to OpenCode. No Vibe session or agent manager is constructed.
     orchestrator = await build_default_orchestrator()
     config = orchestrator.config
+    if request["type"] == "budget":
+        # A budget request needs no catalog: it reads the account's own plan
+        # budget from the platform, under the same credential the completion
+        # would carry, and returns before any catalog work happens.
+        try:
+            from vibe.core.platform_auth import MistralPlatformHTTPClient
+            from vibe.core.platform_auth._mistral import mistral_credentials
+        except ImportError as error:
+            emit(
+                {
+                    "type": "error",
+                    "message": f"The installed mistral-vibe runtime lacks the platform billing API "
+                    f"({type(error).__name__}: {error}). Reinstall the pinned runtime: "
+                    f"uv tool install --force mistral-vibe=={release}.",
+                }
+            )
+            return
+        mistral = mistral_credentials(config, None)
+        if mistral is None:
+            emit({"type": "error", "message": no_credential_message()})
+            return
+        api_base = mistral.provider.api_base.rstrip("/")
+        async with MistralPlatformHTTPClient(
+            base_url=api_base, credentials=mistral.credentials, timeout=BUDGET_TIMEOUT_S
+        ) as client:
+            response = await oidc_with_diagnosis(bounded(client.get(BUDGET_PATH), BUDGET_TIMEOUT_S), api_base)
+            response.raise_for_status()
+        emit(budget_event(response.json()))
+        return
     from vibe.core import model_catalog
     from vibe.core.config.layers.model_catalog import apply_model_catalog
 

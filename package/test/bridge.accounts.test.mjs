@@ -100,3 +100,31 @@ test("a credential placed in the redirected store fully authenticates (per-store
   }
   assert.ok(ran)
 })
+
+test("the default account's real budget resolves with finite figures (real bridge)", async () => {
+  // A budget request never completes a model call, so this costs zero Vibe
+  // spend; it proves the bridge serves the account's own billing figures.
+  const { events } = await runBridge({ type: "budget" }, { env: bridgeEnv(), timeoutMs: 120_000 })
+  const budget = events.find((event) => event.type === "budget")
+  assert.ok(budget, "the bridge must answer a budget request with a budget event")
+  assert.ok(Number.isFinite(budget.usage_percentage), "usage_percentage must be a finite number")
+  assert.ok(Number.isFinite(budget.initial_budget), "initial_budget must be a finite number")
+})
+
+test("a budget request against an empty redirected store names THE account's store", async () => {
+  const fresh = join(tmpdir(), `vibe-e2e-budget-${process.pid}`)
+  mkdirSync(fresh, { recursive: true })
+  try {
+    const store = join(fresh, "file_keyring.json")
+    const env = { ...bridgeEnv(), VIBE_FILE_KEYRING_PATH: store }
+    const { events } = await runBridge({ type: "budget" }, { env, timeoutMs: 120_000 })
+    const error = events.find((event) => event.type === "error")
+    assert.ok(error, "without a credential the budget request must emit a real error, never a masked one")
+    assert.ok(
+      error.message.includes(store),
+      `the budget error must name THIS account's store so the failed account self-identifies, got: ${error.message}`,
+    )
+  } finally {
+    rmSync(fresh, { recursive: true, force: true })
+  }
+})
