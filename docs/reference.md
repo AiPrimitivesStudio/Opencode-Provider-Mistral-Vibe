@@ -6,9 +6,7 @@ troubleshooting surface (real errors, rate limits, the diagnostics log).
 
 ## Configuration
 
-All configuration lives in OpenCode's config file under the plugin's options;
-the complete options table is in the
-[README](../README.md#configuration). A full multi-account setup:
+All configuration lives in OpenCode's config file (`opencode.json` or `opencode.jsonc`) under the plugin's options:
 
 ```json
 {
@@ -17,7 +15,11 @@ the complete options table is in the
       "package": "@aiprimitivesstudio/opencode-mistral-vibe",
       "options": {
         "python": "C:/path/to/python.exe",
+        "vibePath": "C:/path/to/vibe.exe",
         "prewarm": true,
+        "uv": "C:/path/to/uv.exe",
+        "basePython": "C:/path/to/python.exe",
+        "autoInstall": true,
         "updateCheck": true,
         "accounts": [{ "name": "Personal", "main": true }, { "name": "Work" }]
       }
@@ -26,11 +28,20 @@ the complete options table is in the
 }
 ```
 
-`Personal` (the `main` account) uses the original `~/.vibe` login; `Work`
-gets its own credential store and appears as its own provider. Without
-`accounts`, the plugin is the single-account setup against the original
-store. Naming, the onboarding flow and the per-account rules:
-[Multiple accounts](#multiple-accounts) below.
+Every option is optional; this is the complete list:
+
+| Option        | Default          | What it does                                                                                                       |
+| ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `python`      | discovery        | An explicit interpreter path for the bridge, used as-is                                                            |
+| `vibePath`    | discovery        | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`)                                               |
+| `prewarm`     | `true`           | Keep one idle bridge with Vibe already imported (~0.6 s faster per request); `false` starts cold for every request |
+| `uv`          | `uv` on PATH     | The `uv` binary used to create the managed runtime's venv                                                          |
+| `basePython`  | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present)                                          |
+| `autoInstall` | `true`           | Install the pinned runtime automatically when nothing compatible exists                                            |
+| `updateCheck` | `true`           | Check npm for plugin updates and notify when a newer version exists                                                |
+| `accounts`    | single default   | Vibe accounts: `[{ "name": "...", "main": true }]` - one provider per account (see [Multiple accounts](#multiple-accounts)) |
+
+`Personal` (the `main` account) uses the original `~/.vibe` login; `Work` gets its own credential store and appears as its own provider. Without `accounts`, the plugin is the single-account setup against the original store. Runtime resolution, the bootstrap, the auto-install boundary and process behavior: the sections below. Naming, the onboarding flow and the per-account rules: [Multiple accounts](#multiple-accounts).
 
 ## Runtime resolution and the bootstrap
 
@@ -81,9 +92,7 @@ plugin then fails loudly instead of silently using an incompatible runtime.
 
 ## Multiple accounts
 
-The `accounts` option turns one plugin into several independent Vibe
-providers. The full setup example is in [Configuration](#configuration); the
-option's shape:
+The `accounts` option turns one plugin into several independent Vibe providers - each with its own model catalog, its own connection status in `/connect`, billed to its own plan. The full setup example is in [Configuration](#configuration); the option's shape:
 
 ```json
 "accounts": [{ "name": "Personal", "main": true }, { "name": "Work" }]

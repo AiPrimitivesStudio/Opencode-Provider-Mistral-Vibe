@@ -24,40 +24,27 @@ Then, inside OpenCode:
 
 ### Already using the vibe CLI
 
-You are logged in, so you are nearly done: `/connect` -> **Mistral Vibe** ->
-**Use Vibe login** -> pick a model in `/models`. Credentials are read at request
-time, so models work immediately - no reconnect needed. (The connection badge
-may still read not-logged-in until the next refresh; reconnecting once simply
-clears it sooner.)
+You are logged in, so you are nearly done: `/connect` -> **Mistral Vibe** -> **Use Vibe login** -> pick a model in `/models`. Credentials are read at request time, so models work immediately - no reconnect needed. (The connection badge may still read not-logged-in until the next refresh; reconnecting once simply clears it sooner.)
 
 ### Starting fresh with Vibe
 
-There is no Vibe on this machine yet, so the plugin installs its own pinned
-runtime in the background on first load - give that a moment. Then log in:
+There is no Vibe on this machine yet, so the plugin installs its own pinned runtime in the background on first load - give that a moment. Then log in:
 
-- **macOS / Linux** - run the login command once from a terminal, exactly as
-  the connection status names it (the plugin-managed vibe binary):
+- **macOS / Linux** - run the login command once from a terminal, exactly as the connection status names it (the plugin-managed vibe binary):
 
 ```sh
 ~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
 ```
 
-- **Windows** - use the plugin's command instead:
-  `/opencode-mistral-vibe:login Mistral Vibe` inside OpenCode. A bare
-  `vibe --setup` in a terminal fails on Windows (the OIDC browser-login bug,
-  mistral-vibe#841) - the plugin ships the fix and launches the browser
-  login with it (details below). It opens the same sign-in page and
-  confirms in the session when the login lands.
+- **Windows** - use the plugin's command instead: `/opencode-mistral-vibe:login Mistral Vibe` inside OpenCode. A bare `vibe --setup` in a terminal fails on Windows (the OIDC browser-login bug, mistral-vibe#841) - the plugin ships the fix and launches the browser login with it (details below). It opens the same sign-in page and confirms in the session when the login lands.
 
-Either way it opens a browser to sign in to Mistral and stores the
-credential once in `~/.vibe` (shared with the vibe CLI, should you ever
-install it). Then `/connect` -> **Mistral Vibe** -> pick a model in
-`/models`, and start prompting.
+Either way it opens a browser to sign in to Mistral and stores the credential once in `~/.vibe` (shared with the vibe CLI, should you ever install it). Then `/connect` -> **Mistral Vibe** -> pick a model in `/models`, and start prompting.
 
-Pin a version by pointing at a tag instead of the branch
-(`#v1.0.0::path:package`), or ride the newest release with `#latest` - it moves
-with every release. A tag install stays on the version it resolved until you
-run `opencode plugin update`; `#main` follows the branch instead.
+### Adding another account
+
+A second Vibe plan? Each configured account becomes its own provider. Adding one is a one-line `accounts` entry in the plugin options. Run `/opencode-mistral-vibe:login Work` inside OpenCode and sign in when the browser opens - details in the [docs](docs/reference.md#multiple-accounts).
+
+Pin a version by pointing at a tag instead of the branch (`#v1.0.0::path:package`), or ride the newest release with `#latest` - it moves with every release. A tag install stays on the version it resolved until you run `opencode plugin update`; `#main` follows the branch instead.
 
 ## How it works
 
@@ -85,71 +72,11 @@ is that one HTTPS call.
 
 ## Configuration
 
-All configuration lives in your OpenCode config file (`opencode.json` or
-`opencode.jsonc`) under the plugin's options:
-
-```json
-{
-  "plugins": [
-    {
-      "package": "@aiprimitivesstudio/opencode-mistral-vibe",
-      "options": {
-        "python": "C:/path/to/python.exe",
-        "vibePath": "C:/path/to/vibe.exe",
-        "prewarm": true,
-        "uv": "C:/path/to/uv.exe",
-        "basePython": "C:/path/to/python.exe",
-        "autoInstall": true,
-        "updateCheck": true,
-        "accounts": [{ "name": "Personal", "main": true }, { "name": "Work" }]
-      }
-    }
-  ]
-}
-```
-
-Every option is optional; this is the complete list:
-
-| Option        | Default          | What it does                                                                                                       |
-| ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `python`      | discovery        | An explicit interpreter path for the bridge, used as-is                                                            |
-| `vibePath`    | discovery        | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`)                                               |
-| `prewarm`     | `true`           | Keep one idle bridge with Vibe already imported (~0.6 s faster per request); `false` starts cold for every request |
-| `uv`          | `uv` on PATH     | The `uv` binary used to create the managed runtime's venv                                                          |
-| `basePython`  | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present)                                          |
-| `autoInstall` | `true`           | Install the pinned runtime automatically when nothing compatible exists                                            |
-| `updateCheck` | `true`           | Check npm for plugin updates and notify when a newer version exists                                                |
-| `accounts`    | single default   | Vibe accounts: `[{ "name": "...", "main": true }]` - one provider per account (see below)                          |
-
-Runtime resolution, the bootstrap, the auto-install boundary and process
-behavior: see [docs/reference.md](docs/reference.md).
+All configuration lives in your OpenCode config file (`opencode.json` or `opencode.jsonc`) under the plugin's options - the complete options table and examples: [docs/reference.md](docs/reference.md#configuration).
 
 ## Multiple accounts
 
-One plugin, several Vibe accounts: list them under `accounts` and each becomes
-its own provider - its own model catalog, its own connection status in
-`/connect`, billed to its own plan.
-
-- At most one account sets `main: true`; it uses the original `~/.vibe` login.
-  With no `accounts` at all you get exactly that one default account - the
-  plugin behaves as a single-account setup, credentials untouched.
-- Every other account gets its own credential file, derived from its name -
-  your current login is never touched.
-- **Onboarding is the plugin's job, not yours.** Run
-  `/opencode-mistral-vibe:login Work` inside OpenCode: a browser opens, you
-  sign in as the _Work_ account, and the login is written directly to Work's
-  own store - no backup/restore dance, nothing else on the machine changes.
-  The plugin confirms in the session when it lands; on Windows it also
-  launches the setup with the environment a bare `vibe --setup` lacks (the
-  Credential Manager bug, mistral-vibe#841).
-- An account appears in `/connect` once its login exists: until it is
-  onboarded, its provider has no models to show.
-- Then `/connect` -> **Work** -> pick a model.
-
-Names are matched case-insensitively by the login command; two names that
-derive the same provider id are rejected at startup with a clear error.
-Store naming and the onboarding flow in detail:
-[docs/reference.md](docs/reference.md#multiple-accounts).
+One plugin, several Vibe accounts: list them under `accounts` and each becomes its own provider - its own model catalog, its own connection status in `/connect`, billed to its own plan. Onboard a new one with `/opencode-mistral-vibe:login <account>`; the `main` account keeps the original `~/.vibe` login and your current login is never touched. Store naming, the onboarding flow and the per-account rules: [docs/reference.md](docs/reference.md#multiple-accounts).
 
 ## Windows: the OIDC browser-login fix
 
@@ -183,7 +110,7 @@ diagnostics log: see [docs/reference.md](docs/reference.md#troubleshooting).
 
 | Doc                                    | What is inside                                                                                                                                                                                                                                     |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [docs/reference.md](docs/reference.md) | Configuration (incl. the multi-account example), runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (credential naming, the onboarding flow), all troubleshooting (errors, rate limits, diagnostics log) |
+| [docs/reference.md](docs/reference.md) | Configuration (the complete options table and examples), runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (credential naming, the onboarding flow), all troubleshooting (errors, rate limits, diagnostics log) |
 | [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (provider-per-account, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                  |
 
 ## License
