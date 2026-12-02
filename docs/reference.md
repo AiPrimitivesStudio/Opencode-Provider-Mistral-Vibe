@@ -4,6 +4,34 @@ Details that did not belong in the README: how the plugin resolves its Python
 runtime, the automatic install and its boundaries, process behavior, and every
 troubleshooting surface (real errors, rate limits, the diagnostics log).
 
+## Configuration
+
+All configuration lives in OpenCode's config file under the plugin's options;
+the complete options table is in the
+[README](../README.md#configuration). A full multi-account setup:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "@aiprimitivesstudio/opencode-mistral-vibe",
+      "options": {
+        "python": "C:/path/to/python.exe",
+        "prewarm": true,
+        "updateCheck": true,
+        "accounts": [{ "name": "Personal", "main": true }, { "name": "Work" }]
+      }
+    }
+  ]
+}
+```
+
+`Personal` (the `main` account) uses the original `~/.vibe` login; `Work`
+gets its own credential store and appears as its own provider. Without
+`accounts`, the plugin is the single-account setup against the original
+store. Naming, the onboarding flow and the per-account rules:
+[Multiple accounts](#multiple-accounts) below.
+
 ## Runtime resolution and the bootstrap
 
 The plugin speaks Vibe's internal Python adapter API, so it is deliberately
@@ -54,7 +82,8 @@ plugin then fails loudly instead of silently using an incompatible runtime.
 ## Multiple accounts
 
 The `accounts` option turns one plugin into several independent Vibe
-providers. Configuration shape:
+providers. The full setup example is in [Configuration](#configuration); the
+option's shape:
 
 ```json
 "accounts": [{ "name": "Personal", "main": true }, { "name": "Work" }]
