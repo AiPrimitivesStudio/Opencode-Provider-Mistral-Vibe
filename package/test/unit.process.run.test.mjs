@@ -314,18 +314,25 @@ test("python() tolerates a CRLF shebang line", async () => {
 
 test("python() throws when no Vibe installation can be found", async () => {
   const previousPath = process.env.PATH
+  // Discovery reads os.homedir(), which follows USERPROFILE on Windows and
+  // HOME everywhere else - override BOTH so the isolation holds on any
+  // platform (the old USERPROFILE-only override was Windows-only).
   const previousProfile = process.env.USERPROFILE
+  const previousHome = process.env.HOME
   configure({ config: resolveConfig({}) })
   process.env.PATH = join(tempDirs[tempDirs.length - 1], "empty")
   mkdirSync(process.env.PATH, { recursive: true })
-  process.env.USERPROFILE = join(tempDirs[tempDirs.length - 1], "home")
-  mkdirSync(process.env.USERPROFILE, { recursive: true })
+  const emptyHome = join(tempDirs[tempDirs.length - 1], "home")
+  mkdirSync(emptyHome, { recursive: true })
+  process.env.USERPROFILE = emptyHome
+  process.env.HOME = emptyHome
   try {
     await assert.rejects(python(), (error) => /Python environment was not found/.test(error.message))
   } finally {
     baseline()
     process.env.PATH = previousPath
     process.env.USERPROFILE = previousProfile
+    process.env.HOME = previousHome
   }
 })
 
