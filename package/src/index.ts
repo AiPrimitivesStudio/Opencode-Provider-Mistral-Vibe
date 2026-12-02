@@ -1,8 +1,9 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { Schema } from "effect"
+import { BUDGET_TTL_MS, createAutoRouter, resetAutoState } from "./auto.js"
 import { PACKAGE, VibeModel } from "./model.js"
 import { resolveConfig, type Account } from "./config.js"
-import { Catalog } from "./protocol.js"
+import { Catalog, type Event } from "./protocol.js"
 import { configure as configureProcess, ensureRuntime, run, shutdown, vibeLoginHint } from "./process.js"
 import { configure as configureRuntime } from "./runtime.js"
 import { checkForUpdates, versionReport } from "./update.js"
@@ -32,10 +33,42 @@ const apiCost = (modelID: string): Model.Cost[] => {
   ]
 }
 
+// --- the periodic catalog refresh -------------------------------------------
+
+/** How often every account's catalog refreshes in the background. */
+export const CATALOG_REFRESH_MS = 30 * 60 * 1000
+
+/** The handle the catalog-tick registrar returns; teardown clears it. */
+export interface CatalogTickTimer {
+  /** Production intervals never hold the process open. */
+  unref: () => void
+  /** Stops the interval (teardown). */
+  clear: () => void
+}
+
+/** Registers the periodic catalog refresh. */
+export type CatalogTickRegistrar = (callback: () => void, ms: number) => CatalogTickTimer
+
+const intervalRegistrar: CatalogTickRegistrar = (callback, ms) => {
+  const timer = setInterval(callback, ms)
+  return { unref: () => timer.unref(), clear: () => clearInterval(timer) }
+}
+
+// Test seam (mirrors _setLatestFetcher on update.ts): unit tests substitute a
+// registrar that hands them the tick callback to trigger manually. `undefined`
+// restores the production interval.
+let catalogTick: CatalogTickRegistrar = intervalRegistrar
+export function _setCatalogTick(substitute: CatalogTickRegistrar | undefined): void {
+  catalogTick = substitute ?? intervalRegistrar
+}
+
 export default Plugin.define({
   id: "opencode.provider.mistral-vibe",
   async setup(ctx) {
     if (ctx.location.workspaceID !== undefined) return
+    // Wipe any auto state a previous plugin instance left behind (budgets,
+    // 429 cooldowns, in-flight budget fetches): a reload starts clean.
+    resetAutoState()
     // opencode.json plugin options are the ONLY configuration path: resolve
     // once from context.options and thread explicitly into the modules.
     // (Test seams such as the bridge script stay injection-only.)
@@ -51,6 +84,21 @@ export default Plugin.define({
       const saved = Catalog.safeParse(await ctx.storage.get(`catalog:${account.id}`))
       catalogs.set(account.id, saved.success ? saved.data : { type: "catalog", version: "", models: [] })
     }
+    // The per-model registration mapping, shared by the per-account providers
+    // and the derived auto union below.
+    const modelInfo = (providerId: Provider.ID, model: Catalog["models"][number]) => ({
+      ...Model.Info.default(providerId, Model.ID.make(model.id)),
+      name: model.name,
+      enabled: model.hidden !== true,
+      limit: { context: model.context, output: model.output },
+      capabilities: { tools: true, input: model.images ? ["text", "image"] : ["text"], output: ["text"] },
+      variants: model.efforts
+        .filter((effort) => offered(model.id, effort))
+        .map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
+      // Vibe bills the workspace balance / abo credits at the official Mistral API rates,
+      // so report those instead of hiding costs.
+      cost: apiCost(model.id),
+    })
     await ctx.provider.transform((editor) => {
       for (const account of config.accounts) {
         const catalog = catalogs.get(account.id)
@@ -58,21 +106,28 @@ export default Plugin.define({
         const id = Provider.ID.make(account.id)
         editor.add({
           info: { ...Provider.Info.empty(id), name: account.name, package: `aisdk:${PACKAGE}` },
-          models: catalog.models.map((model) => ({
-            ...Model.Info.default(id, Model.ID.make(model.id)),
-            name: model.name,
-            enabled: model.hidden !== true,
-            limit: { context: model.context, output: model.output },
-            capabilities: { tools: true, input: model.images ? ["text", "image"] : ["text"], output: ["text"] },
-            variants: model.efforts
-              .filter((effort) => offered(model.id, effort))
-              .map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
-            // Vibe bills the workspace balance / abo credits at the official Mistral API rates,
-            // so report those instead of hiding costs.
-            cost: apiCost(model.id),
-          })),
+          models: catalog.models.map((model) => modelInfo(id, model)),
         })
       }
+      if (!config.auto) return
+      // The derived auto provider: the deduped UNION of every account's
+      // catalog in config order, authenticated entries only - recomputed on
+      // every reload (no separate storage). It owns no credential; its hook
+      // routes each request through the account the auto router selects.
+      const autoId = Provider.ID.make(config.auto.id)
+      const unionModels: Catalog["models"] = []
+      const seen = new Set<string>()
+      for (const account of config.accounts) {
+        for (const model of catalogs.get(account.id)?.models ?? []) {
+          if (model.authenticated !== true || seen.has(model.id)) continue
+          seen.add(model.id)
+          unionModels.push(model)
+        }
+      }
+      editor.add({
+        info: { ...Provider.Info.empty(autoId), name: config.auto.name, package: `aisdk:${PACKAGE}` },
+        models: unionModels.map((model) => modelInfo(autoId, model)),
+      })
     })
     await ctx.integration.transform((editor) => {
       for (const account of config.accounts) {
@@ -148,6 +203,82 @@ export default Plugin.define({
       )
       return attempt
     }
+    // Refresh EVERY account's catalog - the path shared by the 30-minute tick
+    // and the auto router's refresh-on-missing-model retry: allSettled,
+    // non-blocking, every failure logged with its real cause, every success
+    // reloading the provider registration (so new models appear - in the
+    // per-account providers and the auto union alike - without a restart).
+    const refreshAllCatalogs = async () => {
+      const results = await Promise.allSettled(config.accounts.map((account) => refresh(account)))
+      for (const result of results) {
+        if (result.status === "rejected")
+          console.error(
+            "Mistral Vibe catalog refresh failed",
+            result.reason instanceof Error ? result.reason.message : String(result.reason),
+          )
+      }
+    }
+    // The derived auto provider's single hook: its executor selects the
+    // serving account PER REQUEST through the auto router (budget-ranked,
+    // 429-aware) and runs the request on that account's own bridge
+    // environment - the account's prewarmed pool serves it unchanged.
+    let budgetTimer: ReturnType<typeof setInterval> | undefined
+    if (config.auto) {
+      // The router's budget fetch: one bridge round-trip per account with the
+      // account's own credential environment. The bridge answers with a
+      // terminal budget event; every failure propagates so the store records
+      // the real cause (never masked).
+      const fetchBudgetViaBridge = async (account: Account) => {
+        let budget: Extract<Event, { type: "budget" }> | undefined
+        await run(
+          { type: "budget" },
+          (event) => {
+            if (event.type === "budget") budget = event
+          },
+          AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
+          account,
+        )
+        if (!budget) throw new Error(`The Mistral Vibe bridge returned no budget for account "${account.id}"`)
+        return {
+          remaining: Math.max(0, budget.initial_budget * (1 - budget.usage_percentage / 100)),
+          // reset_at is informational only, never a selection input.
+          resetAt:
+            typeof budget.reset_at === "number"
+              ? budget.reset_at
+              : typeof budget.reset_at === "string"
+                ? Date.parse(budget.reset_at)
+                : 0,
+        }
+      }
+      const autoRouter = createAutoRouter({
+        accounts: config.accounts,
+        // The catalogs map is seeded for every configured account at setup,
+        // so the lookup cannot miss.
+        hasModel: (accountId, modelId) =>
+          catalogs.get(accountId)!.models.some((model) => model.id === modelId && model.authenticated === true),
+        fetchBudget: fetchBudgetViaBridge,
+        refreshCatalogs: refreshAllCatalogs,
+      })
+      await ctx.aisdk.hook(
+        "sdk",
+        (event) => {
+          if (event.package !== PACKAGE) return
+          event.sdk = {
+            languageModel: (model: string) =>
+              new VibeModel(model, (request, emit, signal) =>
+                autoRouter.select(model).then((account) => run(request, emit, signal, account)),
+              ),
+          }
+        },
+        { providerID: config.auto.id },
+      )
+      // Budget cadence: one fetch at setup (fire-and-forget) and a refresh
+      // every 5 minutes; failures are recorded with their real cause and
+      // serving continues regardless.
+      void autoRouter.refreshBudgets()
+      budgetTimer = setInterval(() => void autoRouter.refreshBudgets(), BUDGET_TTL_MS)
+      budgetTimer.unref()
+    }
     const events = (async () => {
       for await (const event of ctx.event.subscribe({ types: ["credential.switched"], signal: abort.signal })) {
         if (event.type !== "credential.switched") continue
@@ -161,6 +292,13 @@ export default Plugin.define({
         console.error("Mistral Vibe refresh failed", error instanceof Error ? error.message : String(error))
     })
     for (const account of config.accounts) await refresh(account)
+    // The 30-minute catalog tick: refreshes EVERY account's catalog
+    // (fire-and-forget; probe requests cost nothing) so fresh models appear
+    // without a restart. Runs regardless of config.auto - every provider
+    // benefits. Registered through the injectable registrar so unit tests
+    // trigger the tick manually.
+    const catalogTimer = catalogTick(() => void refreshAllCatalogs(), CATALOG_REFRESH_MS)
+    catalogTimer.unref()
     // Bootstrap the pinned runtime in the background when nothing compatible
     // exists: server startup must never block on an install. The runtime is
     // ACCOUNT-INDEPENDENT (only the credential stores differ), so when this
@@ -291,9 +429,13 @@ export default Plugin.define({
       })
     })
     return async () => {
+      catalogTimer.clear()
+      if (budgetTimer) clearInterval(budgetTimer)
       abort.abort()
       shutdown()
       await events
+      // Wipe the auto state last: nothing recorded during teardown survives.
+      resetAutoState()
     }
   },
 })

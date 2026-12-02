@@ -115,7 +115,7 @@ export interface BudgetFetch {
   currency?: string
 }
 
-export type BudgetFetcher = (account: { id: string }) => Promise<BudgetFetch>
+export type BudgetFetcher = (account: Account) => Promise<BudgetFetch>
 
 // Test seam (mirrors _setLatestFetcher on update.ts): substitute the
 // production budget fetcher so tests stay offline. `undefined` restores.
@@ -272,7 +272,7 @@ export function createAutoRouter(deps: AutoRouterDeps): AutoRouter {
     return accounts[chosen.index]
   }
 
-  const ensureBudgetFetch = (account: { id: string }): Promise<void> => {
+  const ensureBudgetFetch = (account: Account): Promise<void> => {
     const inflight = inflightBudgets.get(account.id)
     if (inflight) return inflight
     // Read at call time so _setBudgetFetcher substitutions apply to routers
