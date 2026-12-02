@@ -46,8 +46,10 @@ function mockContext({ workspaceID, saved, connection, options } = {}) {
     options: options ?? { python: vibePython() },
     storage: {
       // "update" carries a recent lastCheck: the 24h gate stays closed in
-      // tests, keeping the suite hermetic (no real registry fetch).
-      get: async (key) => (key === "catalog" ? saved : key === "update" ? { lastCheck: Date.now() } : undefined),
+      // tests, keeping the suite hermetic (no real registry fetch). Catalog
+      // keys are per-account (catalog:<providerId>).
+      get: async (key) =>
+        key.startsWith("catalog") ? saved : key === "update" ? { lastCheck: Date.now() } : undefined,
       set: async (key, value) => calls.storageSet.push({ key, value }),
     },
     provider: {
@@ -124,7 +126,10 @@ test("setup registers the provider, integration and sdk hook, then refreshes", a
     assert.equal(ctx.calls.reloads, 1, "refresh must reload the provider")
     assert.ok(ctx.calls.status.length >= 1, "refresh must report connection status")
     assert.equal(ctx.calls.status.at(-1).status, undefined, "authenticated catalog must clear needs_auth")
-    assert.ok(ctx.calls.storageSet.some((entry) => entry.key === "catalog"))
+    assert.ok(
+      ctx.calls.storageSet.some((entry) => entry.key === "catalog:mistral-vibe"),
+      "the catalog is stored under the account-scoped key",
+    )
   } finally {
     await teardown()
   }
@@ -386,5 +391,177 @@ test("the opencode-mistral-vibe-version command steers the version report into t
     }
   } finally {
     delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+// --- multi-account (plan-multi-account.md T4) ---
+
+test("setup registers one provider, integration and hook per account", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: {
+      python: vibePython(),
+      accounts: [{ name: "Mistral Vibe", main: true }, { name: "Mistral Vibe (Work)" }],
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // provider.reload() re-invokes the transform (the mock's reload runs the
+    // editor again), so adds accumulate per refresh: the DISTINCT provider
+    // set is the invariant.
+    const ids = [...new Set(ctx.calls.adds.map((entry) => entry.info.id))].sort()
+    assert.deepEqual(ids, ["mistral-vibe", "mistral-vibe-work"])
+    const names = new Map(ctx.calls.adds.map((entry) => [entry.info.id, entry.info.name]))
+    assert.equal(names.get("mistral-vibe"), "Mistral Vibe")
+    assert.equal(names.get("mistral-vibe-work"), "Mistral Vibe (Work)")
+    const hookScopes = ctx.calls.hooks.map((entry) => entry.options.providerID).sort()
+    assert.deepEqual(
+      hookScopes,
+      ["mistral-vibe", "mistral-vibe-work"],
+      "one sdk hook per account, scoped to its provider",
+    )
+    assert.equal(ctx.calls.integrationUpdate.id, "mistral-vibe-work", "the integration transform covers every account")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("each account's catalog is stored under its own key, never cross-written", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(() => ctx.calls.storageSet.length >= 2, { timeoutMs: 20_000 })
+    const keys = ctx.calls.storageSet.map((entry) => entry.key).sort()
+    assert.deepEqual(keys, ["catalog:mistral-vibe-a", "catalog:mistral-vibe-b"])
+    const statuses = ctx.calls.status.map((entry) => entry.integrationID).sort()
+    assert.deepEqual(statuses, ["mistral-vibe-a", "mistral-vibe-b"], "each account gets its own connection status")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the sdk hook routes each provider's models to its own account's executor", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const hookA = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-a")
+    const hookB = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-b")
+    assert.ok(hookA && hookB, "both accounts' hooks are registered")
+    const eventA = { package: "@opencode/vibe-agent", sdk: undefined }
+    const eventB = { package: "@opencode/vibe-agent", sdk: undefined }
+    hookA.hook(eventA)
+    hookB.hook(eventB)
+    assert.ok(eventA.sdk && eventB.sdk)
+    const modelA = eventA.sdk.languageModel("zai-glm-5-3-flash")
+    const modelB = eventB.sdk.languageModel("zai-glm-5-3-flash")
+    assert.notStrictEqual(modelA.execute, modelB.execute, "each account's model carries its own bridge executor")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the opencode-mistral-vibe-login command launches the setup itself for a named account", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  let reads = 0
+  const launches = []
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 50,
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async (binary, env) => {
+      launches.push({ binary, env })
+    },
+    read: async () => (reads++ === 0 ? "OLD-LOGIN" : "NEW-LOGIN"),
+  })
+  try {
+    const ctx = mockContext({
+      connection: CONNECTION,
+      options: {
+        python: vibePython(),
+        accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }],
+      },
+    })
+    const teardown = await plugin.setup(ctx)
+    try {
+      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe-login")
+      assert.ok(command, "the guided login command is registered")
+      await command.execute({ sessionID: "ses_test", prompt: { text: "Work" }, delivery: "steer" })
+      assert.ok(ctx.calls.prompts.length >= 1, "the command steers its guidance into the session")
+      assert.ok(ctx.calls.prompts[0].text.includes("browser"), "the guidance says the browser is opening")
+      assert.ok(!/backed up/.test(ctx.calls.prompts[0].text), "no backup language - nothing is backed up")
+      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      assert.match(ctx.calls.prompts.at(-1).text, /added/, "the completion message lands in the session")
+      assert.equal(launches.length, 1, "the plugin launched the setup ITSELF (the Windows #841 fix)")
+      const env = launches[0].env
+      assert.equal(env.VIBE_CLI_OIDC_ENABLED, "1")
+      assert.equal(
+        env.PYTHON_KEYRING_BACKEND,
+        "vibe_file_keyring.FileKeyring",
+        "the file keyring is selected (bug #841)",
+      )
+      assert.ok(
+        (env.PYTHONPATH ?? "").includes("src"),
+        "the keyring backend is importable from the plugin's own src directory",
+      )
+      assert.ok(
+        (env.VIBE_FILE_KEYRING_PATH ?? "").includes("file_keyring.work.json"),
+        "the login writes DIRECTLY to the Work account's store",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+  }
+})
+
+test("the login command onboards the main account into the original store (no VIBE_FILE_KEYRING_PATH)", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  let reads = 0
+  const launches = []
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 50,
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async (binary, env) => {
+      launches.push({ binary, env })
+    },
+    read: async () => (reads++ === 0 ? "OLD-LOGIN" : "NEW-LOGIN"),
+  })
+  try {
+    const ctx = mockContext({
+      connection: CONNECTION,
+      options: { python: vibePython(), accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }] },
+    })
+    const teardown = await plugin.setup(ctx)
+    try {
+      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe-login")
+      await command.execute({ sessionID: "ses_test", prompt: { text: "Mistral Vibe" }, delivery: "steer" })
+      assert.match(ctx.calls.prompts[0].text, /main account/, "the main account is named")
+      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      assert.match(ctx.calls.prompts.at(-1).text, /logged in/, "the main account completes")
+      assert.equal(launches.length, 1)
+      assert.equal(launches[0].env.VIBE_FILE_KEYRING_PATH, undefined, "the main account logs into the ORIGINAL store")
+      assert.equal(
+        launches[0].env.PYTHON_KEYRING_BACKEND,
+        "vibe_file_keyring.FileKeyring",
+        "the #841 fix applies to the main account too",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
   }
 })

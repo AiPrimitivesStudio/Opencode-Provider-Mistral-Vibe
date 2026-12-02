@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { StringDecoder } from "node:string_decoder"
 import { APICallError } from "@ai-sdk/provider"
-import { resolveConfig, type ResolvedConfig } from "./config.js"
+import { resolveConfig, type Account, type ResolvedConfig } from "./config.js"
 import { Event } from "./protocol.js"
 import {
   installRuntime,
@@ -80,16 +80,21 @@ const WARM_IDLE_MS = 10 * 60 * 1000
 // event (runaway output, memory corruption) and must fail loudly, not be read.
 const MAX_PROTOCOL_LINE_BYTES = 32 * 1024 * 1024
 
-// One idle worker with Vibe already imported. A request takes it, runs once and
-// exits exactly like a cold process; a fresh one is started for the next request.
+// One idle worker PER ACCOUNT with Vibe already imported. A request takes
+// its account's worker, runs once and exits exactly like a cold process; a
+// fresh standby is started for that same account. Accounts never share
+// workers: the pool is keyed by account, and the env-identity comparison
+// guards reuse within an account.
 type Worker = ChildProcessByStdio<Writable, Readable, null>
-let warm: { child: Worker; executable: string; env: string; timer: ReturnType<typeof setTimeout> } | undefined
+type WarmWorker = { child: Worker; executable: string; env: string; timer: ReturnType<typeof setTimeout> }
+const warm = new Map<string, WarmWorker>()
+const accountKey = (account?: Account) => account?.id ?? "default"
 
 // A warm worker keeps the environment it was started with, so it is only reused while that is unchanged.
 // UTF-8 is forced for Python children: without this, Windows relays env/stdin through the
 // console codepage and non-ASCII text in requests becomes lone surrogates, which later crash
 // the bridge with UnicodeEncodeError and surface to users as "Mistral Vibe bridge failed (SDKError)".
-export const environment = () => {
+export const environment = (account?: Account) => {
   // OIDC plan billing: the bridge must resolve MISTRAL_API_KEY to the Vibe OIDC
   // credential, not a raw API key. These vars point Python at the file-based
   // keyring that stores the OIDC session (Windows Credential Manager rejects
@@ -97,35 +102,53 @@ export const environment = () => {
   // how the opencode server itself was launched - a server env carrying
   // VIBE_CLI_OIDC_ENABLED=0 must not silently switch children to raw API
   // billing, so the flag is forced, not inherited.
-  const pylibs = join(homedir(), ".vibe", "pylibs")
-  const env = {
+  // The keyring backend SHIPS WITH THE PLUGIN: PYTHONPATH points at this
+  // module's own directory (src/vibe_file_keyring.py), never at a
+  // hand-provisioned ~/.vibe/pylibs - fresh installs need zero setup.
+  const backendDir = dirname(fileURLToPath(import.meta.url))
+  const env: Record<string, string | undefined> = {
     ...process.env,
     PYTHONUTF8: "1",
     PYTHONIOENCODING: "utf-8",
     PYTHONLEGACYWINDOWSSTDIO: "0",
     VIBE_CLI_OIDC_ENABLED: "1",
     PYTHON_KEYRING_BACKEND: process.env.PYTHON_KEYRING_BACKEND ?? "vibe_file_keyring.FileKeyring",
-    PYTHONPATH: [pylibs, process.env.PYTHONPATH].filter(Boolean).join(delimiter),
+    PYTHONPATH: [backendDir, process.env.PYTHONPATH].filter(Boolean).join(delimiter),
   }
+  // Multi-account: a named account's credential store is its own file
+  // (VIBE_FILE_KEYRING_PATH - the FileKeyring backend's switch). The
+  // main/default account gets NO override: the original ~/.vibe store.
+  if (account?.credentials !== undefined) env.VIBE_FILE_KEYRING_PATH = account.credentials
   return JSON.stringify(env)
 }
 
-function discard() {
-  if (!warm) return
-  clearTimeout(warm.timer)
-  warm.child.kill("SIGKILL")
-  warm = undefined
+const killWorker = (entry: WarmWorker) => {
+  clearTimeout(entry.timer)
+  entry.child.kill("SIGKILL")
 }
 
-function prewarm(executable: string) {
-  if (!settings.config.prewarm || warm) return
+function discard(key?: string) {
+  if (key === undefined) {
+    for (const entry of warm.values()) killWorker(entry)
+    warm.clear()
+    return
+  }
+  const entry = warm.get(key)
+  if (!entry) return
+  killWorker(entry)
+  warm.delete(key)
+}
+
+function prewarm(executable: string, account?: Account) {
+  const key = accountKey(account)
+  if (!settings.config.prewarm || warm.has(key)) return
   try {
     const child = spawn(executable, ["-u", settings.bridge, "--warm"], {
       stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,
-      env: JSON.parse(environment()),
+      env: JSON.parse(environment(account)),
     })
-    const entry = { child, executable, env: environment(), timer: setTimeout(discard, WARM_IDLE_MS) }
+    const entry = { child, executable, env: environment(account), timer: setTimeout(() => discard(key), WARM_IDLE_MS) }
     entry.timer.unref?.()
     child.unref()
     child.on("error", () => {})
@@ -133,46 +156,49 @@ function prewarm(executable: string) {
     child.stdout.on("data", () => {}) // Nothing is expected before a request; drop it.
     child.once("close", () => {
       clearTimeout(entry.timer)
-      if (warm === entry) warm = undefined
+      if (warm.get(key) === entry) warm.delete(key)
     })
-    warm = entry
+    warm.set(key, entry)
   } catch {
-    warm = undefined
+    warm.delete(key)
   }
 }
 
 // Only model requests are worth a standby worker; a catalog probe alone is not.
-function acquire(executable: string, standby: boolean): Worker {
+function acquire(executable: string, standby: boolean, account?: Account): Worker {
+  const key = accountKey(account)
+  const entry = warm.get(key)
+  const env = environment(account)
   if (
     settings.config.prewarm &&
-    warm &&
-    warm.executable === executable &&
-    warm.env === environment() &&
-    warm.child.exitCode === null &&
-    !warm.child.killed
+    entry &&
+    entry.executable === executable &&
+    entry.env === env &&
+    entry.child.exitCode === null &&
+    !entry.child.killed
   ) {
-    const { child, timer } = warm
+    const { child, timer } = entry
     clearTimeout(timer)
-    warm = undefined
+    warm.delete(key)
     child.ref()
     child.stdout.removeAllListeners("data")
-    if (standby) prewarm(executable)
+    if (standby) prewarm(executable, account)
     return child
   }
-  discard()
+  discard(key)
   const child = spawn(executable, ["-u", settings.bridge], {
     stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
-    env: JSON.parse(environment()),
+    env: JSON.parse(env),
   })
-  if (standby) prewarm(executable)
+  if (standby) prewarm(executable, account)
   return child
 }
 
-process.on("exit", discard)
+process.on("exit", () => discard())
 
-/** Stop the standby worker, e.g. when the plugin is disposed or reloaded. */
-export const shutdown = discard
+/** Stop every standby worker, e.g. when the plugin is disposed or reloaded. */
+export const shutdown = () => discard()
 
 // --- runtime resolution ------------------------------------------------------
 
@@ -226,11 +252,11 @@ export function vibeLoginHint(): string {
   return `"${vibeNextTo(managed)}" --setup`
 }
 
-export async function run(request: object, emit: (event: Event) => void, signal: AbortSignal) {
+export async function run(request: object, emit: (event: Event) => void, signal: AbortSignal, account?: Account) {
   signal.throwIfAborted()
   const executable = await resolvePython()
   signal.throwIfAborted()
-  const child = acquire(executable, (request as { type?: unknown }).type === "generate")
+  const child = acquire(executable, (request as { type?: unknown }).type === "generate", account)
   let buffer = ""
   const decoder = new StringDecoder("utf8")
   let terminal = false
