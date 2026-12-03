@@ -20,12 +20,16 @@ const COMMAND_LINES = [
 ]
 
 // (1) the three static constants
-test("COMMAND_SUMMARY lists exactly the four live commands; OPTIONS_SUMMARY exactly the eight options", () => {
+test("COMMAND_SUMMARY lists exactly the eight live commands; OPTIONS_SUMMARY exactly the eight options", () => {
   assert.deepEqual(COMMAND_SUMMARY, [
     { name: "login", args: "<account>", description: "the guided account onboarding" },
     { name: "version", args: "", description: "the version report" },
     { name: "report", args: "[text]", description: "the bug-report handoff" },
     { name: "help", args: "", description: "this command" },
+    { name: "status", args: "", description: "the visibility snapshot" },
+    { name: "models", args: "", description: "the per-account model list with costs" },
+    { name: "refresh", args: "", description: "on-demand catalog and budget refresh" },
+    { name: "doctor", args: "", description: "subsystem health checks" },
   ])
   assert.deepEqual(
     OPTIONS_SUMMARY.map((option) => option.name),

@@ -4,12 +4,21 @@ import { BUDGET_TTL_MS, createAutoRouter, resetAutoState } from "./auto.js"
 import { PACKAGE, VibeModel } from "./model.js"
 import { resolveConfig, type Account } from "./config.js"
 import { Catalog, type Event } from "./protocol.js"
-import { configure as configureProcess, ensureRuntime, run, shutdown, vibeLoginHint } from "./process.js"
-import { configure as configureRuntime } from "./runtime.js"
+import { configure as configureProcess, ensureRuntime, resolvePython, run, shutdown, vibeLoginHint } from "./process.js"
+import { configure as configureRuntime, managedRuntime, runtimeBase } from "./runtime.js"
 import { checkForUpdates, versionReport } from "./update.js"
 import { onboardLogin } from "./accounts.js"
 import { buildReportMessage, collectReport, type AccountReport, type Field } from "./report.js"
+import { buildDoctorMessage, collectDoctor } from "./doctor.js"
 import { buildHelpMessage } from "./help.js"
+import {
+  buildModelsMessage,
+  buildRefreshMessage,
+  buildStatusMessage,
+  collectModels,
+  collectRefresh,
+  collectStatus,
+} from "./status.js"
 import { offered } from "./efforts.js"
 import { API_PRICES } from "./prices.js"
 
@@ -226,6 +235,10 @@ export default Plugin.define({
     // 429-aware) and runs the request on that account's own bridge
     // environment - the account's prewarmed pool serves it unchanged.
     let budgetTimer: ReturnType<typeof setInterval> | undefined
+    // The router's budget refresh, exposed to the on-demand refresh command;
+    // undefined without the auto provider (budgets are only fetched for its
+    // account ranking).
+    let refreshBudgets: (() => Promise<void>) | undefined
     if (config.auto) {
       // The router's budget fetch: one bridge round-trip per account with the
       // account's own credential environment. The bridge answers with a
@@ -262,6 +275,7 @@ export default Plugin.define({
         fetchBudget: fetchBudgetViaBridge,
         refreshCatalogs: refreshAllCatalogs,
       })
+      refreshBudgets = () => autoRouter.refreshBudgets()
       await ctx.aisdk.hook(
         "sdk",
         (event) => {
@@ -336,6 +350,14 @@ export default Plugin.define({
           lastNotifiedAt: state.lastNotifiedAt ?? null,
         })),
     })
+    // The visibility commands' catalog reader: the in-memory catalogs map
+    // first (exactly the state the providers were registered from), the
+    // storage copy as the fallback for an account the map does not hold.
+    const readCatalogRaw = async (accountId: string): Promise<unknown> => {
+      const inMemory = catalogs.get(accountId)
+      if (inMemory !== undefined) return inMemory
+      return ctx.storage.get(`catalog:${accountId}`)
+    }
     // The on-demand version command: installed vs latest plus the upgrade
     // instructions, outside every gate (the user asked). Steered into the
     // session like every opencode command. The guided onboarding command
@@ -493,6 +515,106 @@ export default Plugin.define({
             message = buildHelpMessage()
           } catch (error) {
             message = `The help message could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
+        },
+      })
+      // The visibility commands (plan-visibility-commands.md T3): each steers
+      // exactly ONE message; every failure is assembled into the message with
+      // its real cause (never masked, never thrown past the command).
+      editor.add({
+        name: "opencode-mistral-vibe:status",
+        description: "Show per-account connection, budget, cooldowns, catalog sources and the runtime line",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          let message: string
+          try {
+            message = buildStatusMessage(
+              await collectStatus({
+                accounts: async () => config.accounts,
+                catalog: readCatalogRaw,
+                connection: (accountId) => ctx.integration.connection.active(accountId),
+                auto: () => config.auto,
+                python: resolvePython,
+                managed: () => managedRuntime(runtimeBase()),
+              }),
+            )
+          } catch (error) {
+            message = `The status could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
+        },
+      })
+      editor.add({
+        name: "opencode-mistral-vibe:models",
+        description: "List each account's models with costs and authenticated state",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          let message: string
+          try {
+            message = buildModelsMessage(
+              await collectModels({
+                accounts: async () => config.accounts,
+                catalog: readCatalogRaw,
+              }),
+            )
+          } catch (error) {
+            message = `The models list could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
+        },
+      })
+      editor.add({
+        name: "opencode-mistral-vibe:refresh",
+        description: "Refresh every account's catalog and budget now, then summarize",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          try {
+            // The SAME refresh paths the 30-minute catalog tick and the
+            // 5-minute budget cadence use; both record every failure with its
+            // real cause (the summary below renders the recorded state), so a
+            // rejection here is defensive and logged - never rethrown, the
+            // command still steers its one message.
+            await refreshAllCatalogs()
+            if (config.auto && refreshBudgets) await refreshBudgets()
+          } catch (error) {
+            console.error("Mistral Vibe refresh command failed", error instanceof Error ? error.message : String(error))
+          }
+          let message: string
+          try {
+            message = buildRefreshMessage(
+              await collectRefresh({
+                accounts: async () => config.accounts,
+                catalog: readCatalogRaw,
+                auto: () => config.auto,
+              }),
+            )
+          } catch (error) {
+            message = `The refresh summary could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
+        },
+      })
+      editor.add({
+        name: "opencode-mistral-vibe:doctor",
+        description: "Run the subsystem health checks and report each with its real cause",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          let message: string
+          try {
+            message = buildDoctorMessage(
+              await collectDoctor({
+                accounts: async () => config.accounts,
+                python: resolvePython,
+                managed: () => managedRuntime(runtimeBase()),
+              }),
+            )
+          } catch (error) {
+            message = `The doctor report could not be assembled: ${error instanceof Error ? error.message : String(error)}`
           }
           await steer(message)
         },
