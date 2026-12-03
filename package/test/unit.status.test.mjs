@@ -1,0 +1,458 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+// The status, refresh-summary and models builders (plan-visibility-commands.md T1):
+// every test runs offline through injected deps - no real state, no spawns, no
+// fetches. The seam restore test pins that _setStatusDeps(undefined) gives the
+// production defaults back.
+const {
+  collectStatus,
+  buildStatusMessage,
+  collectRefresh,
+  buildRefreshMessage,
+  collectModels,
+  buildModelsMessage,
+  _setStatusDeps,
+} = await import("../src/status.ts")
+const { API_PRICES } = await import("../src/prices.ts")
+
+const NOW = Date.parse("2026-12-03T15:00:00.000Z")
+
+const HEADER_STATUS =
+  "opencode-mistral-vibe status: the snapshot below is the plugin's in-memory state - nothing was probed or fetched to build it."
+const HEADER_REFRESH =
+  "opencode-mistral-vibe refresh: the refresh ran on demand; the summary below is the state after it."
+const HEADER_MODELS =
+  "opencode-mistral-vibe models: the per-account lists below come from the plugin's in-memory catalogs."
+const FOOTER_STATUS =
+  "The derived auto provider (mistral-vibe-auto, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
+const FOOTER_MODELS =
+  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the derived auto provider's union (mistral-vibe-auto, 2+ accounts) spans exactly these per-account lists, authenticated entries only."
+const NO_PRICE = "no price entry yet (a blank cost in OpenCode means the same - never free usage)"
+
+// A valid stored-catalog shape (what ctx.storage.get("catalog:<id>") returns).
+const catalogRaw = (source, models) => ({
+  type: "catalog",
+  version: "3.1.3",
+  ...(source === undefined ? {} : { source }),
+  models: models.map(([id, authenticated]) => ({
+    id,
+    name: id,
+    context: 5,
+    output: 5,
+    images: false,
+    efforts: [],
+    authenticated,
+  })),
+})
+
+const THREE = [
+  ["zai-glm-5-3-flash", true],
+  ["mistral-large-4-0", false],
+  ["zai-glm-5-3", true],
+]
+
+const autoWith = (overrides = {}) => ({
+  budget: undefined,
+  budgetError: undefined,
+  budgetFailures: 0,
+  cooldownUntil: 0,
+  rateLimitCount: 0,
+  rateLimitWindowStart: 0,
+  ...overrides,
+})
+
+const deps = (overrides = {}) => ({
+  accounts: async () => [{ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }],
+  catalog: async () => catalogRaw("cache", THREE),
+  connection: async () => ({ id: "cred_test" }),
+  autoState: () =>
+    autoWith({ budget: { remaining: 12.5, fetchedAt: NOW - 60_000, resetAt: NOW + 3_900_000, currency: "EUR" } }),
+  auto: () => ({ id: "mistral-vibe-auto", name: "Mistral Vibe Auto" }),
+  python: async () => "C:/runtime/Scripts/python.exe",
+  managed: () => "C:/managed/3.1.3/Scripts/python.exe",
+  prices: () => API_PRICES,
+  now: () => NOW,
+  ...overrides,
+})
+
+// (1) every account line
+test("every account line: connected with counts, not connected, and a failed connection read with its real cause", async () => {
+  const data = await collectStatus(
+    deps({
+      accounts: async () => [
+        { name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined },
+        { name: "Work", id: "mistral-vibe-work", main: false, credentials: "C:/vibe/file_keyring.work.json" },
+        { name: "Broken", id: "mistral-vibe-broken", main: false, credentials: undefined },
+      ],
+      connection: async (id) => {
+        if (id === "mistral-vibe-work") return undefined
+        if (id === "mistral-vibe-broken") throw new Error("integration read failed")
+        return { id: "cred_test" }
+      },
+    }),
+  )
+  const message = buildStatusMessage(data)
+  assert.ok(message.startsWith(HEADER_STATUS), `the header opens the message, got:\n${message}`)
+  assert.ok(message.includes('Account "Mistral Vibe" (mistral-vibe, main): connected'))
+  assert.ok(message.includes("  Models: 2/3 authenticated"))
+  assert.ok(message.includes('Account "Work" (mistral-vibe-work): not connected'))
+  assert.ok(
+    message.includes(
+      'Account "Broken" (mistral-vibe-broken): connection status unavailable (real cause: integration read failed)',
+    ),
+    "a failed connection read renders its real cause inline",
+  )
+  assert.ok(message.endsWith(FOOTER_STATUS), "the auto-provider footer closes the message")
+})
+
+// (2) budget lines
+test("budget lines: known with currency and resets-in, known with a failure count, unknown with the recorded cause, unknown with nothing recorded", async () => {
+  const variants = [
+    {
+      label: "known with currency and resets-in",
+      auto: autoWith({
+        budget: { remaining: 12.5, fetchedAt: NOW - 60_000, resetAt: NOW + 3_900_000, currency: "EUR" },
+      }),
+      line: "  Budget: 12.5 EUR remaining, resets in 1h 5m",
+    },
+    {
+      label: "known without currency",
+      auto: autoWith({ budget: { remaining: 7.25, fetchedAt: NOW - 60_000 } }),
+      line: "  Budget: 7.25 remaining (currency not recorded)",
+    },
+    {
+      label: "known with a failure count",
+      auto: autoWith({ budget: { remaining: 3, fetchedAt: NOW - 60_000, currency: "EUR" }, budgetFailures: 2 }),
+      line: "  Budget: 3 EUR remaining; 2 failed fetches so far",
+    },
+    {
+      label: "unknown with a status-bearing cause",
+      auto: autoWith({ budgetError: { message: "quota exceeded", status: 402, at: NOW }, budgetFailures: 1 }),
+      line: "  Budget: unknown (real cause: quota exceeded (status 402))",
+    },
+    {
+      label: "unknown with a plain cause",
+      auto: autoWith({ budgetError: { message: "boom", at: NOW } }),
+      line: "  Budget: unknown (real cause: boom)",
+    },
+    {
+      label: "unknown with nothing recorded",
+      auto: autoWith(),
+      line: "  Budget: unknown (no budget was fetched yet)",
+    },
+  ]
+  for (const variant of variants) {
+    const message = buildStatusMessage(await collectStatus(deps({ autoState: () => variant.auto })))
+    assert.ok(message.includes(variant.line), `${variant.label}: expected "${variant.line}" in:\n${message}`)
+  }
+})
+
+// (3) cooldown lines
+test("cooldown lines: cooling until T with the rolling count, expired with a count, and no recent 429s", async () => {
+  const cooling = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({ cooldownUntil: NOW + 150_000, rateLimitCount: 3, rateLimitWindowStart: NOW - 60_000 }),
+      }),
+    ),
+  )
+  assert.ok(
+    cooling.includes(
+      "  429 cooldown: cooling until 2026-12-03T15:02:30.000Z (in 2m 30s), 3 429s in the rolling 10-minute window",
+    ),
+  )
+  const secondsOnly = buildStatusMessage(
+    await collectStatus(deps({ autoState: () => autoWith({ cooldownUntil: NOW + 45_000, rateLimitCount: 1 }) })),
+  )
+  assert.ok(
+    secondsOnly.includes(
+      "  429 cooldown: cooling until 2026-12-03T15:00:45.000Z (in 45s), 1 429s in the rolling 10-minute window",
+    ),
+  )
+  const expired = buildStatusMessage(
+    await collectStatus(deps({ autoState: () => autoWith({ cooldownUntil: NOW - 1_000, rateLimitCount: 2 }) })),
+  )
+  assert.ok(expired.includes("  429 cooldown: none active, 2 429s in the rolling 10-minute window"))
+  const quiet = buildStatusMessage(await collectStatus(deps({ autoState: () => autoWith() })))
+  assert.ok(quiet.includes("  429 cooldown: none active, no recent 429s"))
+})
+
+// (4) catalog source lines
+test("catalog source lines: remote/cache/local per account, not recorded, and the failure rendering", async () => {
+  const message = buildStatusMessage(
+    await collectStatus(
+      deps({
+        accounts: async () => [
+          { name: "A", id: "mistral-vibe-a", main: true, credentials: undefined },
+          { name: "B", id: "mistral-vibe-b", main: false, credentials: "C:/vibe/w.json" },
+          { name: "C", id: "mistral-vibe-c", main: false, credentials: "C:/vibe/c.json" },
+          { name: "D", id: "mistral-vibe-d", main: false, credentials: "C:/vibe/d.json" },
+          { name: "E", id: "mistral-vibe-e", main: false, credentials: "C:/vibe/e.json" },
+        ],
+        catalog: async (id) => {
+          if (id === "mistral-vibe-a") return catalogRaw("remote", THREE)
+          if (id === "mistral-vibe-b") return catalogRaw("cache", THREE)
+          if (id === "mistral-vibe-c") return catalogRaw(undefined, THREE)
+          if (id === "mistral-vibe-d") return catalogRaw("local", THREE)
+          throw new Error("no catalog loaded yet")
+        },
+      }),
+    ),
+  )
+  assert.ok(message.includes("Catalog sources:"))
+  assert.ok(message.includes("A (mistral-vibe-a): remote"))
+  assert.ok(message.includes("B (mistral-vibe-b): cache"))
+  assert.ok(message.includes("C (mistral-vibe-c): not recorded"))
+  assert.ok(message.includes("D (mistral-vibe-d): local"))
+  assert.ok(message.includes("E (mistral-vibe-e): unknown (real cause: no catalog loaded yet)"))
+  assert.ok(message.includes("  Models: unknown (real cause: no catalog loaded yet)"))
+})
+
+// (5) the runtime line
+test("the runtime line: resolved interpreter, pinned version, managed present and absent; the resolution failure renders the real error", async () => {
+  const present = buildStatusMessage(await collectStatus(deps()))
+  assert.ok(
+    present.includes(
+      "Runtime: interpreter C:/runtime/Scripts/python.exe, pinned mistral-vibe 3.1.3, managed runtime: present (C:/managed/3.1.3/Scripts/python.exe)",
+    ),
+  )
+  const absent = buildStatusMessage(await collectStatus(deps({ managed: () => undefined })))
+  assert.ok(
+    absent.includes(
+      "Runtime: interpreter C:/runtime/Scripts/python.exe, pinned mistral-vibe 3.1.3, managed runtime: absent",
+    ),
+  )
+  // The real resolvePython failure wording (the Windows python() failure mode) must surface verbatim.
+  const cause =
+    "Mistral Vibe's Python environment was not found. Install with uv tool install mistral-vibe==3.1.3, or set the 'python' option in your opencode.json plugin options."
+  const failed = buildStatusMessage(
+    await collectStatus(
+      deps({
+        python: async () => {
+          throw new Error(cause)
+        },
+        managed: () => undefined,
+      }),
+    ),
+  )
+  assert.ok(
+    failed.includes(
+      `Runtime: interpreter unknown (real cause: ${cause}), pinned mistral-vibe 3.1.3, managed runtime: absent`,
+    ),
+    `the resolution failure must render inline, got:\n${failed}`,
+  )
+})
+
+// (6) the refresh summary
+test("the refresh summary: the post-refresh state, a failed budget with its real cause, and the no-auto skip with its reason", async () => {
+  const refreshed = buildRefreshMessage(await collectRefresh(deps()))
+  assert.ok(refreshed.startsWith(HEADER_REFRESH), `the header opens the summary, got:\n${refreshed}`)
+  assert.ok(
+    refreshed.includes(
+      'Account "Mistral Vibe" (mistral-vibe): catalog cache, 2/3 models authenticated, budget: 12.5 EUR remaining',
+    ),
+  )
+  assert.ok(refreshed.includes("Budget refresh: ran (the same fetch the 5-minute auto cadence uses)."))
+  const failedBudget = buildRefreshMessage(
+    await collectRefresh(
+      deps({ autoState: () => autoWith({ budgetError: { message: "quota exceeded", status: 402, at: NOW } }) }),
+    ),
+  )
+  assert.ok(failedBudget.includes("budget: fetch failed (real cause: quota exceeded (status 402))"))
+  const skipped = buildRefreshMessage(
+    await collectRefresh(deps({ auto: () => undefined, autoState: () => autoWith() })),
+  )
+  assert.ok(
+    skipped.includes(
+      "Budget refresh: skipped - no auto provider is configured (2+ accounts derive it; budgets are only fetched for its account ranking).",
+    ),
+    "the skip note states its reason",
+  )
+  assert.ok(skipped.includes("budget: unknown (no budget was fetched yet)"))
+  const noCurrency = buildRefreshMessage(
+    await collectRefresh(deps({ autoState: () => autoWith({ budget: { remaining: 7.25, fetchedAt: NOW } }) })),
+  )
+  assert.ok(noCurrency.includes("budget: 7.25 remaining (currency not recorded)"))
+  const failedCatalog = buildRefreshMessage(
+    await collectRefresh(
+      deps({
+        catalog: async () => {
+          throw new Error("catalog read exploded")
+        },
+      }),
+    ),
+  )
+  assert.ok(failedCatalog.includes("catalog: unknown (real cause: catalog read exploded)"))
+})
+
+// (7) the models sections
+test("the models sections: per-account heads, cost lines from API_PRICES, the no-price-entry honesty line, authenticated states, the refresh footer", async () => {
+  const message = buildModelsMessage(
+    await collectModels(
+      deps({
+        accounts: async () => [
+          { name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined },
+          { name: "Work", id: "mistral-vibe-work", main: false, credentials: "C:/vibe/file_keyring.work.json" },
+        ],
+        catalog: async (id) =>
+          id === "mistral-vibe"
+            ? catalogRaw("remote", [
+                ["zai-glm-5-3-flash", true],
+                ["mystery-model", true],
+              ])
+            : catalogRaw("local", [["zai-glm-5-3", false]]),
+      }),
+    ),
+  )
+  assert.ok(message.startsWith(HEADER_MODELS), `the header opens the message, got:\n${message}`)
+  assert.ok(message.includes('Account "Mistral Vibe" (mistral-vibe):'))
+  assert.ok(
+    message.includes(
+      "zai-glm-5-3-flash: authenticated, input 0.15 / output 0.5 / cache read 0.03 / cache write 0 USD per 1M tokens",
+    ),
+  )
+  assert.ok(message.includes(`mystery-model: authenticated, ${NO_PRICE}`))
+  assert.ok(message.includes('Account "Work" (mistral-vibe-work):'))
+  assert.ok(
+    message.includes(
+      "zai-glm-5-3: not authenticated, input 1.4 / output 4.4 / cache read 0.14 / cache write 0 USD per 1M tokens",
+    ),
+  )
+  assert.ok(message.endsWith(FOOTER_MODELS), "the refresh-and-union footer closes the message")
+})
+
+// (8) never-mask rendering
+test("never-mask: a string throw, a parse failure, a missing catalog and a prices failure all render inline with the message still assembled", async () => {
+  const stringThrow = buildStatusMessage(
+    await collectStatus(
+      deps({
+        connection: async () => {
+          throw "plain string failure"
+        },
+      }),
+    ),
+  )
+  assert.ok(stringThrow.includes("connection status unavailable (real cause: plain string failure)"))
+  assert.ok(stringThrow.endsWith(FOOTER_STATUS), "the failure never truncates the message")
+  const parseFail = buildStatusMessage(await collectStatus(deps({ catalog: async () => ({ nonsense: true }) })))
+  assert.ok(parseFail.includes("  Models: unknown (real cause: the stored catalog did not parse: "))
+  const noCatalog = buildStatusMessage(await collectStatus(deps({ catalog: async () => undefined })))
+  assert.ok(noCatalog.includes("  Models: unknown (real cause: no catalog loaded yet)"))
+  const pricesFail = buildModelsMessage(
+    await collectModels(
+      deps({
+        prices: () => {
+          throw new Error("prices exploded")
+        },
+      }),
+    ),
+  )
+  assert.ok(pricesFail.includes("zai-glm-5-3-flash: authenticated, cost: unknown (real cause: prices exploded)"))
+  assert.ok(pricesFail.endsWith(FOOTER_MODELS), "the failure never truncates the message")
+  const managedFail = buildStatusMessage(
+    await collectStatus(
+      deps({
+        managed: () => {
+          throw new Error("managed exploded")
+        },
+      }),
+    ),
+  )
+  assert.ok(
+    managedFail.includes(
+      "Runtime: interpreter C:/runtime/Scripts/python.exe, pinned mistral-vibe 3.1.3, managed runtime: unknown (real cause: managed exploded)",
+    ),
+  )
+})
+
+// (9) accounts-read failure and empty list
+test("an accounts-read failure and an empty account list render honestly in the status message", async () => {
+  const failed = buildStatusMessage(
+    await collectStatus(
+      deps({
+        accounts: async () => {
+          throw new Error("accounts exploded")
+        },
+      }),
+    ),
+  )
+  assert.ok(failed.startsWith(HEADER_STATUS), "the message is still assembled around the failure")
+  assert.ok(failed.includes("Accounts: unavailable (real cause: accounts exploded)"))
+  assert.ok(failed.includes("Catalog sources: unavailable (real cause: accounts exploded)"))
+  assert.ok(failed.endsWith(FOOTER_STATUS))
+  const empty = buildStatusMessage(await collectStatus(deps({ accounts: async () => [] })))
+  assert.ok(empty.includes("Accounts: no accounts are configured"))
+  assert.ok(empty.includes("Catalog sources: no accounts are configured"))
+  const emptyModels = buildModelsMessage(await collectModels(deps({ accounts: async () => [] })))
+  assert.ok(emptyModels.includes("Accounts: no accounts are configured"))
+  const failedModels = buildModelsMessage(
+    await collectModels(
+      deps({
+        accounts: async () => {
+          throw new Error("accounts exploded")
+        },
+      }),
+    ),
+  )
+  assert.ok(failedModels.includes("Accounts: unavailable (real cause: accounts exploded)"))
+  assert.ok(failedModels.endsWith(FOOTER_MODELS), "the failure never truncates the message")
+})
+
+// (10) the seam restore
+test("_setStatusDeps(undefined) restores the production defaults; an explicit deps reader wins over the seam", async () => {
+  _setStatusDeps({
+    accounts: async () => [{ name: "Seamed", id: "mistral-vibe-seamed", main: false, credentials: undefined }],
+    catalog: async () => catalogRaw("cache", THREE),
+    connection: async () => ({ id: "cred_seam" }),
+    autoState: () => autoWith({ budget: { remaining: 9, fetchedAt: NOW, currency: "EUR" } }),
+    auto: () => ({ id: "mistral-vibe-auto", name: "Mistral Vibe Auto" }),
+    python: async () => "C:/seam/python.exe",
+    managed: () => undefined,
+    prices: () => ({ "seam-model": { input: 1, output: 2, cache: { read: 0.1, write: 0 } } }),
+    now: () => NOW,
+  })
+  const seeded = buildStatusMessage(await collectStatus({}))
+  assert.ok(seeded.includes('Account "Seamed" (mistral-vibe-seamed): connected'), "the seam feed drives the message")
+  assert.ok(seeded.includes("interpreter C:/seam/python.exe"), "the seam python reader drives the runtime line")
+  const explicit = buildStatusMessage(await collectStatus(deps()))
+  assert.ok(
+    explicit.includes('Account "Mistral Vibe" (mistral-vibe, main): connected'),
+    "an explicit deps reader wins over the seam",
+  )
+  assert.ok(!explicit.includes("Seamed"), "the seam must not leak into an explicit-deps collect")
+  _setStatusDeps(undefined)
+  const production = await collectStatus({})
+  assert.equal(production.accounts.ok, false, "without the wiring the account reader's real cause renders inline")
+  assert.ok(production.accounts.cause.includes("supplied by the command wiring"))
+  assert.ok(production.accounts.cause.includes("config.accounts"))
+  const productionModels = buildModelsMessage(
+    await collectModels({
+      accounts: async () => [{ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }],
+      catalog: async () => catalogRaw("cache", THREE),
+    }),
+  )
+  assert.ok(
+    productionModels.includes(
+      "zai-glm-5-3-flash: authenticated, input 0.15 / output 0.5 / cache read 0.03 / cache write 0 USD per 1M tokens",
+    ),
+    "the production prices default is the real API_PRICES table",
+  )
+  const productionRefresh = await collectRefresh({})
+  assert.equal(productionRefresh.auto.ok, false, "without the wiring the auto reader's real cause renders inline")
+  assert.ok(productionRefresh.auto.cause.includes("supplied by the command wiring"))
+  const partial = await collectStatus({
+    accounts: async () => [{ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }],
+  })
+  assert.equal(partial.accounts.ok, true)
+  const first = partial.accounts.value[0]
+  assert.equal(first.connected.ok, false, "the connection default names the wiring it needs")
+  assert.match(first.connected.cause, /ctx\.integration\.connection\.active/)
+  assert.equal(first.catalog.ok, false, "the catalog default names the wiring it needs")
+  assert.match(first.catalog.cause, /catalogs map/)
+  assert.equal(partial.runtime.python.ok, false, "the interpreter default names the wiring it needs")
+  assert.match(partial.runtime.python.cause, /resolvePython/)
+  assert.equal(partial.runtime.managed.ok, false, "the managed-runtime default names the wiring it needs")
+  assert.match(partial.runtime.managed.cause, /managedRuntime\(runtimeBase\(\)\)/)
+})
