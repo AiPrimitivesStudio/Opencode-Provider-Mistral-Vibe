@@ -180,7 +180,7 @@ test("refresh marks the connection needs_auth when no model is authenticated", a
   }
 })
 
-test("needs_auth names the plugin-managed login command when the runtime is bootstrapped", async () => {
+test("needs_auth names the plugin's /login command and the account, never the binary", async () => {
   const root = join(tmpdir(), `vibe-hint-${process.pid}`)
   const dir = join(root, "3.1.3")
   const binDir = process.platform === "win32" ? "Scripts" : "bin"
@@ -195,10 +195,15 @@ test("needs_auth names the plugin-managed login command when the runtime is boot
   const ctx = mockContext({ connection: CONNECTION })
   const teardown = await plugin.setup(ctx)
   try {
-    assert.match(ctx.calls.status.at(-1).status.message, /not logged in/)
+    const message = ctx.calls.status.at(-1).status.message
+    assert.match(message, /not logged in/)
     assert.ok(
-      ctx.calls.status.at(-1).status.message.includes(join(dir, binDir, vibe)),
-      `the login hint must name the managed vibe binary, got: ${ctx.calls.status.at(-1).status.message}`,
+      message.includes("/opencode-mistral-vibe:login Mistral Vibe"),
+      `the needs_auth message must name the plugin's /login command with the account, got: ${message}`,
+    )
+    assert.ok(
+      !message.includes(join(dir, binDir, vibe)) && !message.includes("vibe --setup"),
+      `the needs_auth message must not name the vibe binary, got: ${message}`,
     )
   } finally {
     await teardown()

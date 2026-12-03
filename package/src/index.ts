@@ -158,7 +158,7 @@ export default Plugin.define({
         })
         editor.method.update({
           integrationID: account.id,
-          method: { id: "vibe-login", type: "external", label: "Use Vibe login (vibe --setup)" },
+          method: { id: "vibe-login", type: "external", label: "Use Vibe login (/opencode-mistral-vibe:login)" },
         })
       }
     })
@@ -198,7 +198,7 @@ export default Plugin.define({
         () =>
           catalogs.get(account.id)?.models.some((model) => model.authenticated)
             ? undefined
-            : `Mistral Vibe is not logged in. Run ${vibeLoginHint()} on the OpenCode server, then reconnect ${account.name}.`,
+            : `Mistral Vibe is not logged in. Run ${vibeLoginHint(account)} in OpenCode - it signs in and stores the login this plugin reads - then reconnect ${account.name}.`,
         (error: unknown) => (error instanceof Error ? error.message : "Mistral Vibe could not be checked"),
       )
       if (abort.signal.aborted) return

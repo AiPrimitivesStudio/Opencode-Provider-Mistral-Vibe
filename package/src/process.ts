@@ -10,14 +10,7 @@ import { APICallError } from "@ai-sdk/provider"
 import { noteRateLimit } from "./auto.js"
 import { resolveConfig, type Account, type ResolvedConfig } from "./config.js"
 import { Event } from "./protocol.js"
-import {
-  installRuntime,
-  managedRuntime,
-  probeVersion,
-  resolveRuntimePython,
-  runtimeBase,
-  vibeNextTo,
-} from "./runtime.js"
+import { installRuntime, managedRuntime, probeVersion, resolveRuntimePython, runtimeBase } from "./runtime.js"
 
 export interface ProcessSettings {
   /** Plugin options resolved from opencode.json (setup(context.options)). */
@@ -246,11 +239,9 @@ export function ensureRuntime(): Promise<{ python: string; installed: boolean }>
   return inflightRuntime
 }
 
-/** The login command for the runtime actually in use: the managed vibe when bootstrapped. */
-export function vibeLoginHint(): string {
-  const managed = managedRuntime(runtimeBase())
-  if (!managed) return "vibe --setup"
-  return `"${vibeNextTo(managed)}" --setup`
+/** The plugin's login command for an account: the primary action in every needs_auth message. */
+export function vibeLoginHint(account: Account): string {
+  return `/opencode-mistral-vibe:login ${account.name}`
 }
 
 export async function run(request: object, emit: (event: Event) => void, signal: AbortSignal, account?: Account) {

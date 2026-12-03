@@ -89,16 +89,6 @@ def bridge_error_message(error):
     return event
 
 
-def login_command():
-    """The vibe executable shipped with the interpreter in use, when present.
-
-    Naming it keeps the login on the runtime actually serving requests (the
-    plugin-managed one when bootstrapped), not whatever is first on PATH.
-    """
-    candidate = os.path.join(os.path.dirname(sys.executable), "vibe.exe" if os.name == "nt" else "vibe")
-    return candidate if os.access(candidate, os.X_OK) else "vibe"
-
-
 def no_credential_message():
     """Explain exactly which credential sources were checked and came up empty."""
     api_key = "set" if os.environ.get("MISTRAL_API_KEY") else "not set"
@@ -113,8 +103,8 @@ def no_credential_message():
         f"No Mistral credential available. Checked - MISTRAL_API_KEY env: {api_key}; "
         f"VIBE_CLI_OIDC_ENABLED: {oidc}; Python keyring backend: {backend} "
         f"(stored Vibe login: not found).{store_note} "
-        f"Run '{login_command()}' --setup to sign in to the Vibe plan, then retry; if the login "
-        "exists, the server's keyring backend may not be able to read it."
+        "Run /opencode-mistral-vibe:login <account> in OpenCode to sign in to the Vibe plan, then retry; "
+        "a bare `vibe --setup` cannot store the login this plugin reads (see docs/reference.md#manual-login)."
     )
 
 
