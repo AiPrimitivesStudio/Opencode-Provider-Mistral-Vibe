@@ -98,7 +98,7 @@ cd package
 npm install
 npm run test:unit     # offline gate; no API spend
 npm run typecheck
-npm run coverage:unit # offline c8 gate: >= 85% lines AND branches
+npm run coverage:unit # offline c8 gate: >= 95% lines AND >= 90% branches
 npm run coverage      # full c8 gate (includes the token-spending suites)
 npm run test:e2e      # spends real Vibe tokens
 ```

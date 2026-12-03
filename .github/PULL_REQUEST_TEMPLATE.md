@@ -6,8 +6,7 @@
 
 <!-- Every behavior change needs a test that fails without it. -->
 
-- [ ] New/updated tests included; `npm run test:unit`, `npm run typecheck` and
-      `npm run coverage:unit` (>= 85% lines AND branches) pass locally
+- [ ] New/updated tests included; `npm run test:unit`, `npm run typecheck` and `npm run coverage:unit` (>= 95% lines AND >= 90% branches) pass locally
 
 ## Checklist
 
