@@ -64,7 +64,7 @@ Each configured account is a fully separate vertical slice, keyed off
 ## Cost reporting
 
 Costs are reported from a maintained price table (`API_PRICES` in
-`package/src/index.ts`, official Mistral API rates per 1M tokens), because
+`package/src/prices.ts`, official Mistral API rates per 1M tokens), because
 Vibe bills the workspace balance at exactly those rates. A blank cost in
 OpenCode means the model has no entry in the table yet - **not** free usage.
 
