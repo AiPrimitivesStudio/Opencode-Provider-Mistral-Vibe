@@ -80,7 +80,7 @@ When a newer version of the plugin is available, the plugin tells you - at most 
 
 ## When something fails
 
-Errors are never masked: you see the actual HTTP status, quota or auth error, and when OIDC credential resolution fails the plugin also reports what it observed on the network. Error examples, rate limits (429) and the bridge diagnostics log: see [docs/reference.md](docs/reference.md#troubleshooting).
+Errors are never masked: you see the actual HTTP status, quota or auth error, and when OIDC credential resolution fails the plugin also reports what it observed on the network. Error examples, rate limits (429) and the bridge diagnostics log: see [docs/reference.md](docs/reference.md#troubleshooting). For a bug report without the copy-paste legwork, run `/opencode-mistral-vibe:report`: it collects the plugin version, platform, per-account connection statuses and the diagnostics-log pointers, and the agent drafts the GitHub issue with you and posts it only after your approval.
 
 ## Documentation
 
