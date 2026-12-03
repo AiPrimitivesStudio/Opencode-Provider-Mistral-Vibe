@@ -9,6 +9,7 @@ import { configure as configureRuntime } from "./runtime.js"
 import { checkForUpdates, versionReport } from "./update.js"
 import { onboardLogin } from "./accounts.js"
 import { buildReportMessage, collectReport, type AccountReport, type Field } from "./report.js"
+import { buildHelpMessage } from "./help.js"
 import { offered } from "./efforts.js"
 
 // Official Mistral API prices in USD per 1M tokens (mistral.ai/pricing, models.dev provider "mistral").
@@ -480,6 +481,28 @@ export default Plugin.define({
             )
           } catch (error) {
             message = `The report could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
+        },
+      })
+      // The help command: steer ONE machine-friendly message listing every
+      // command, the options summary and the documentation links (plan
+      // -help-command.md). Bare run only - any arg text is ignored. Purely
+      // assembled from package metadata and static text (offline); the
+      // command-list sync with the registered set is guarded by the
+      // unit.index cross-check, the options defaults by the unit.help
+      // resolveConfig guard. An assembly failure steers the real error once.
+      editor.add({
+        name: "opencode-mistral-vibe:help",
+        description: "Show the plugin's commands, options summary and documentation links",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          let message: string
+          try {
+            message = buildHelpMessage()
+          } catch (error) {
+            message = `The help message could not be assembled: ${error instanceof Error ? error.message : String(error)}`
           }
           await steer(message)
         },
