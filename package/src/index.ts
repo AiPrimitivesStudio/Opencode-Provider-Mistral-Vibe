@@ -8,6 +8,7 @@ import { configure as configureProcess, ensureRuntime, run, shutdown, vibeLoginH
 import { configure as configureRuntime } from "./runtime.js"
 import { checkForUpdates, versionReport } from "./update.js"
 import { onboardLogin } from "./accounts.js"
+import { buildReportMessage, collectReport, type AccountReport, type Field } from "./report.js"
 import { offered } from "./efforts.js"
 
 // Official Mistral API prices in USD per 1M tokens (mistral.ai/pricing, models.dev provider "mistral").
@@ -60,6 +61,17 @@ const intervalRegistrar: CatalogTickRegistrar = (callback, ms) => {
 let catalogTick: CatalogTickRegistrar = intervalRegistrar
 export function _setCatalogTick(substitute: CatalogTickRegistrar | undefined): void {
   catalogTick = substitute ?? intervalRegistrar
+}
+
+// A per-read Field capture for the report command: every read failure is kept
+// with its REAL cause and rendered inline by the draft (never masked, never
+// thrown) - the same contract the report module itself follows.
+const captureField = async <T>(read: () => Promise<T>): Promise<Field<T>> => {
+  try {
+    return { ok: true, value: await read() }
+  } catch (error) {
+    return { ok: false, cause: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 export default Plugin.define({
@@ -425,6 +437,51 @@ export default Plugin.define({
               )
             },
           )
+        },
+      })
+      // The report command: collect the plugin-side diagnostics and steer ONE
+      // instruction message; the AGENT drafts and delivers the GitHub issue
+      // under opencode's permission machinery (plan-report-issue-execution.md T2).
+      // Last-known state only - connection status and the stored catalog are
+      // read, never probed; every per-account failure is captured with its real
+      // cause and an assembly failure steers the real error once.
+      editor.add({
+        name: "opencode-mistral-vibe:report",
+        description:
+          "Collect plugin diagnostics (version, platform, account statuses, log pointers) and steer the agent to draft a GitHub bug report for your approval.",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          const readCatalogState = async (accountId: string): Promise<Field<boolean>> =>
+            captureField(async () => {
+              const stored = await ctx.storage.get(`catalog:${accountId}`)
+              if (stored === undefined || stored === null) throw new Error("no catalog loaded yet")
+              const parsed = Catalog.safeParse(stored)
+              if (!parsed.success) throw new Error(`the stored catalog did not parse: ${parsed.error.message}`)
+              return parsed.data.models.some((model) => model.authenticated === true)
+            })
+          const readAccounts = async (): Promise<AccountReport[]> =>
+            Promise.all(
+              config.accounts.map(async (account) => ({
+                name: account.name,
+                id: account.id,
+                main: account.main,
+                connected: await captureField(
+                  async () => (await ctx.integration.connection.active(account.id)) !== undefined,
+                ),
+                authenticated: await readCatalogState(account.id),
+              })),
+            )
+          let message: string
+          try {
+            const titleSeed = input.prompt.text.trim() || undefined
+            message = buildReportMessage(
+              await collectReport({ titleSeed, appVersion: () => ctx.app.version, accounts: readAccounts }),
+            )
+          } catch (error) {
+            message = `The report could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
         },
       })
     })

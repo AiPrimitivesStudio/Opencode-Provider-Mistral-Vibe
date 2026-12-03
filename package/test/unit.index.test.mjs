@@ -897,3 +897,86 @@ test("the tick's refresh failures log the real cause and never break the tick", 
     _setCatalogTick(undefined)
   }
 })
+
+// --- the /opencode-mistral-vibe:report command (plan-report-issue-execution.md T2) ---
+
+const REPORT_DESCRIPTION =
+  "Collect plugin diagnostics (version, platform, account statuses, log pointers) and steer the agent to draft a GitHub bug report for your approval."
+
+test("the report command registers beside version/login with the D1 name and description", async () => {
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const names = ctx.calls.commands.map((definition) => definition.name)
+    assert.deepEqual(names, [
+      "opencode-mistral-vibe:version",
+      "opencode-mistral-vibe:login",
+      "opencode-mistral-vibe:report",
+    ])
+    const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:report")
+    assert.equal(command.description, REPORT_DESCRIPTION)
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the report command executes and steers exactly ONE message with the collected draft", async () => {
+  const { REPORT_INSTRUCTIONS } = await import("../src/report.ts")
+  const saved = {
+    type: "catalog",
+    version: "3.1.3",
+    source: "cache",
+    models: [
+      { id: "fake-model", name: "Fake", context: 5, output: 5, images: false, efforts: [], authenticated: true },
+    ],
+  }
+  const ctx = mockContext({ saved, connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:report")
+    assert.ok(command, "the report command must be registered")
+    await command.execute({ sessionID: "ses_test", prompt: { text: "  A rough title  " }, delivery: "steer" })
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+    const steered = ctx.calls.prompts[0]
+    assert.equal(steered.sessionID, "ses_test")
+    assert.equal(steered.delivery, "steer")
+    assert.ok(steered.text.includes("opencode-mistral-vibe report:"))
+    assert.ok(steered.text.includes('Suggested issue title: "A rough title"'), "the trimmed prompt seeds the title")
+    assert.ok(
+      steered.text.includes('Account "Mistral Vibe": connected, authenticated'),
+      "the account reader reads connection state and the stored catalog",
+    )
+    assert.ok(steered.text.includes("opencode-version:"))
+    assert.ok(steered.text.endsWith(REPORT_INSTRUCTIONS), "the instruction block is steered as the tail")
+    // A second invocation steers exactly one more message, in the bare-run shape.
+    ctx.calls.prompts.length = 0
+    ctx.integration.connection.active = async () => undefined
+    ctx.storage.get = async (key) => (key === "update" ? { lastCheck: Date.now() } : undefined)
+    await command.execute({ sessionID: "ses_test2", prompt: { text: "   " }, delivery: "steer" })
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer per invocation")
+    assert.ok(!ctx.calls.prompts[0].text.includes("Suggested issue title:"), "whitespace-only is a bare run")
+    assert.ok(ctx.calls.prompts[0].text.includes('Account "Mistral Vibe": not connected'))
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("an assembly failure steers exactly ONE message carrying the real error", async () => {
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:report")
+    await command.execute({ sessionID: "ses_test", prompt: undefined, delivery: "steer" })
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer even when the assembly fails")
+    assert.ok(
+      ctx.calls.prompts[0].text.startsWith("The report could not be assembled: "),
+      "the assembly failure names itself",
+    )
+    assert.ok(ctx.calls.prompts[0].text.includes("reading 'text'"), "the steered failure carries the real cause")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
