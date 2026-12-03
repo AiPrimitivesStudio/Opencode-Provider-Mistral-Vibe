@@ -912,6 +912,7 @@ test("the report command registers beside version/login with the D1 name and des
       "opencode-mistral-vibe:version",
       "opencode-mistral-vibe:login",
       "opencode-mistral-vibe:report",
+      "opencode-mistral-vibe:help",
     ])
     const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:report")
     assert.equal(command.description, REPORT_DESCRIPTION)
@@ -975,6 +976,72 @@ test("an assembly failure steers exactly ONE message carrying the real error", a
       "the assembly failure names itself",
     )
     assert.ok(ctx.calls.prompts[0].text.includes("reading 'text'"), "the steered failure carries the real cause")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+// --- the /opencode-mistral-vibe:help command (plan-help-command.md T2) ---
+
+const HELP_DESCRIPTION = "Show the plugin's commands, options summary and documentation links"
+
+test("the help command registers beside version/login/report with the plan name and description", async () => {
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:help")
+    assert.ok(command, "the help command must be registered under its full plugin-prefixed name")
+    assert.equal(command.description, HELP_DESCRIPTION)
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the help command executes and steers exactly ONE machine-friendly message", async () => {
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:help")
+    await command.execute({ sessionID: "ses_test", prompt: { text: "ignored args" }, delivery: "steer" })
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+    const steered = ctx.calls.prompts[0]
+    assert.equal(steered.sessionID, "ses_test")
+    assert.equal(steered.delivery, "steer")
+    assert.match(
+      steered.text.split("\n")[0],
+      /^opencode-mistral-vibe help - installed version \d+\.\d+\.\d+$/,
+      "the steered message opens with the help header and the real installed version",
+    )
+    assert.ok(steered.text.includes("Commands:"), "the Commands section is in the steered message")
+    assert.ok(steered.text.includes("Options:"), "the Options section is in the steered message")
+    assert.ok(steered.text.includes("Links:"), "the Links section is in the steered message")
+    assert.ok(steered.text.includes("/opencode-mistral-vibe:help - this command"))
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the registered commands and the help content stay in sync (both directions)", async () => {
+  const { COMMAND_SUMMARY } = await import("../src/help.ts")
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:help")
+    await command.execute({ sessionID: "ses_test", prompt: { text: "" }, delivery: "steer" })
+    const helpText = ctx.calls.prompts[0].text
+    const listed = [...helpText.matchAll(/^\/opencode-mistral-vibe:(\S+)/gm)].map((match) => match[1])
+    const registered = ctx.calls.commands.map((definition) => definition.name.replace("opencode-mistral-vibe:", ""))
+    assert.deepEqual(
+      [...listed].sort(),
+      [...registered].sort(),
+      "every registered command is listed in the help and every listed command is registered",
+    )
+    for (const entry of COMMAND_SUMMARY) {
+      assert.ok(registered.includes(entry.name), `COMMAND_SUMMARY entry "${entry.name}" must be a registered command`)
+    }
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
