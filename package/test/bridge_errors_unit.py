@@ -52,31 +52,7 @@ def main():
     check("mentions MISTRAL_API_KEY", "MISTRAL_API_KEY" in message, message)
     check("mentions VIBE_CLI_OIDC_ENABLED", "VIBE_CLI_OIDC_ENABLED" in message, message)
     check("mentions keyring backend", "keyring" in message.lower(), message)
-    check("still actionable", "--setup" in message and "vibe" in message, message)
-
-    # 11. The login command must name the vibe executable shipped next to the
-    #     interpreter in use, so the login runs on the plugin-managed runtime
-    #     (not whatever happens to be first on the user's PATH).
-    import pathlib as _pl
-    import tempfile as _tf
-    import types as _types
-
-    original_sys = bridge.sys
-    bin_dir = "Scripts" if os.name == "nt" else "bin"
-    py_name = "python.exe" if os.name == "nt" else "python"
-    vibe_name = "vibe.exe" if os.name == "nt" else "vibe"
-    login_dir = _tf.mkdtemp()
-    _pl.Path(login_dir, bin_dir).mkdir(parents=True, exist_ok=True)
-    _pl.Path(login_dir, bin_dir, py_name).write_text("", encoding="utf-8")
-    _pl.Path(login_dir, bin_dir, vibe_name).write_text("", encoding="utf-8")
-    bridge.sys = _types.SimpleNamespace(executable=str(_pl.Path(login_dir, bin_dir, py_name)))
-    try:
-        message = bridge.no_credential_message()
-        expected = str(_pl.Path(login_dir, bin_dir, vibe_name))
-        check("login command names the runtime-local vibe executable", expected in message, message)
-    finally:
-        bridge.sys = original_sys
-        _pl.Path(login_dir).exists() and __import__("shutil").rmtree(login_dir, ignore_errors=True)
+    check("still actionable", "/opencode-mistral-vibe:login <account>" in message, message)
 
     # 5. The crash path must emit the real error even when the diagnostics
     #    dump cannot be written, and the dump itself must be redacted.
@@ -203,7 +179,9 @@ def main():
     try:
         message = bridge.no_credential_message()
         check("no-credential message names the account store", "file_keyring.work.json" in message, message)
-        check("account store message keeps the real login hint", "--setup" in message, message)
+        check(
+            "account store message keeps the /login hint", "/opencode-mistral-vibe:login <account>" in message, message
+        )
     finally:
         if _original15 is None:
             del os.environ["VIBE_FILE_KEYRING_PATH"]
