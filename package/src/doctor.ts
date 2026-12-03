@@ -86,7 +86,7 @@ export interface DoctorData {
 /** Injectable probes; every field is optional and falls back to its production default. */
 export interface DoctorDeps {
   /** The configured accounts in config order (config.accounts, via the wiring). */
-  accounts?: () => Promise<Account[]>
+  accounts?: () => Promise<readonly Account[]>
   /** The resolved interpreter, never installing (resolvePython, via the wiring). */
   python?: () => Promise<string>
   /** The mistral-vibe version probe. Production default: runtime.ts's probeVersion (the seedable cache). */

@@ -276,8 +276,10 @@ export function createAutoRouter(deps: AutoRouterDeps): AutoRouter {
     const inflight = inflightBudgets.get(account.id)
     if (inflight) return inflight
     // Read at call time so _setBudgetFetcher substitutions apply to routers
-    // that were created before the seam was set.
-    const fetcher = deps.fetchBudget ?? budgetFetcher
+    // that were created before the seam was set - the seam wins over an
+    // explicitly supplied fetchBudget too (substitute means substitute:
+    // undefined restores the production fetcher).
+    const fetcher = budgetFetcher ?? deps.fetchBudget
     if (!fetcher) return Promise.resolve()
     const registered: { promise?: Promise<void> } = {}
     const pending = (async () => {

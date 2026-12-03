@@ -84,7 +84,7 @@ export interface ModelsData {
 /** Injectable reads; every field is optional and falls back to its production default. */
 export interface StatusDeps {
   /** The configured accounts in config order (config.accounts, via the wiring). */
-  accounts?: () => Promise<Account[]>
+  accounts?: () => Promise<readonly Account[]>
   /** The raw stored catalog for one account (the catalogs map + storage fallback, via the wiring). */
   catalog?: (accountId: string) => Promise<unknown>
   /** The account's active integration connection, or undefined (ctx.integration.connection.active). */
@@ -360,16 +360,15 @@ export async function collectRefresh(deps: StatusDeps = {}): Promise<RefreshData
 const renderBudgetState = (auto: Field<Readonly<AutoAccountState>>): string => {
   if (!auto.ok) return `budget: unknown (real cause: ${auto.cause})`
   const state = auto.value
+  // A failure NEWER than the last good snapshot is the state after the
+  // refresh - the stale remaining value must not mask it; an OLDER failure
+  // under a fresher snapshot is superseded (the last good fetch keeps ruling).
+  if (state.budgetError && (!state.budget || state.budgetError.at >= state.budget.fetchedAt))
+    return `budget: fetch failed (real cause: ${state.budgetError.message}${state.budgetError.status !== undefined ? ` (status ${state.budgetError.status})` : ""})`
   if (state.budget)
     return state.budget.currency !== undefined
       ? `budget: ${state.budget.remaining} ${state.budget.currency} remaining`
       : `budget: ${state.budget.remaining} remaining (currency not recorded)`
-  if (state.budgetError) {
-    const cause =
-      state.budgetError.message +
-      (state.budgetError.status !== undefined ? ` (status ${state.budgetError.status})` : "")
-    return `budget: fetch failed (real cause: ${cause})`
-  }
   return "budget: unknown (no budget was fetched yet)"
 }
 

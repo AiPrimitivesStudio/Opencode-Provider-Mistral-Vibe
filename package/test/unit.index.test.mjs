@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { poll, sleep } from "./helpers.mjs"
@@ -913,6 +913,10 @@ test("the report command registers beside version/login with the D1 name and des
       "opencode-mistral-vibe:login",
       "opencode-mistral-vibe:report",
       "opencode-mistral-vibe:help",
+      "opencode-mistral-vibe:status",
+      "opencode-mistral-vibe:models",
+      "opencode-mistral-vibe:refresh",
+      "opencode-mistral-vibe:doctor",
     ])
     const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:report")
     assert.equal(command.description, REPORT_DESCRIPTION)
@@ -1044,6 +1048,414 @@ test("the registered commands and the help content stay in sync (both directions
     }
   } finally {
     await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+// --- the visibility commands (plan-visibility-commands.md T3) ---
+
+const STATUS_DESCRIPTION = "Show per-account connection, budget, cooldowns, catalog sources and the runtime line"
+const MODELS_DESCRIPTION = "List each account's models with costs and authenticated state"
+const REFRESH_DESCRIPTION = "Refresh every account's catalog and budget now, then summarize"
+const DOCTOR_DESCRIPTION = "Run the subsystem health checks and report each with its real cause"
+const STATUS_FOOTER =
+  "The derived auto provider (mistral-vibe-auto, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
+const MODELS_FOOTER =
+  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the derived auto provider's union (mistral-vibe-auto, 2+ accounts) spans exactly these per-account lists, authenticated entries only."
+const SKIP_REASON =
+  "Budget refresh: skipped - no auto provider is configured (2+ accounts derive it; budgets are only fetched for its account ranking)."
+const RAN_LINE = "Budget refresh: ran (the same fetch the 5-minute auto cadence uses)."
+
+const command = (ctx, name) => {
+  const definition = ctx.calls.commands.find((entry) => entry.name === name)
+  assert.ok(definition, `the ${name} command must be registered under its full plugin-prefixed name`)
+  return definition
+}
+
+test("the four visibility commands register beside the existing suite, bare-args in COMMAND_SUMMARY", async () => {
+  const { COMMAND_SUMMARY } = await import("../src/help.ts")
+  const ctx = mockContext({})
+  const teardown = await plugin.setup(ctx)
+  try {
+    const descriptions = new Map(ctx.calls.commands.map((definition) => [definition.name, definition.description]))
+    for (const [name, description] of [
+      ["opencode-mistral-vibe:status", STATUS_DESCRIPTION],
+      ["opencode-mistral-vibe:models", MODELS_DESCRIPTION],
+      ["opencode-mistral-vibe:refresh", REFRESH_DESCRIPTION],
+      ["opencode-mistral-vibe:doctor", DOCTOR_DESCRIPTION],
+    ]) {
+      assert.equal(descriptions.get(name), description, `the ${name} command registers with its plan description`)
+      const short = name.replace("opencode-mistral-vibe:", "")
+      const entry = COMMAND_SUMMARY.find((candidate) => candidate.name === short)
+      assert.ok(entry, `COMMAND_SUMMARY gains the ${short} entry`)
+      assert.equal(entry.args, "", "the visibility commands are bare runs (no args)")
+    }
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the status command steers exactly ONE message from the seeded in-memory state", async () => {
+  const { _setStatusDeps } = await import("../src/status.ts")
+  const NOW = Date.parse("2026-12-03T15:00:00.000Z")
+  const saved = {
+    type: "catalog",
+    version: "3.1.3",
+    source: "cache",
+    models: [
+      { id: "fake-model", name: "Fake", context: 5, output: 5, images: false, efforts: [], authenticated: true },
+      { id: "locked-model", name: "Locked", context: 5, output: 5, images: false, efforts: [], authenticated: false },
+    ],
+  }
+  // The wiring owns accounts/catalog/connection/auto/python/managed (explicit
+  // deps win over the seam); the seam drives the auto-state and clock reads
+  // the wiring leaves on their production defaults.
+  _setStatusDeps({
+    autoState: () => ({
+      budget: { remaining: 12.5, fetchedAt: NOW - 60_000, resetAt: NOW + 3_900_000, currency: "EUR" },
+      budgetError: undefined,
+      budgetFailures: 0,
+      cooldownUntil: NOW + 150_000,
+      rateLimitCount: 3,
+      rateLimitWindowStart: NOW - 60_000,
+    }),
+    now: () => NOW,
+  })
+  const ctx = mockContext({ saved })
+  const teardown = await plugin.setup(ctx)
+  try {
+    ctx.integration.connection.active = async () => CONNECTION
+    await command(ctx, "opencode-mistral-vibe:status").execute({
+      sessionID: "ses_test",
+      prompt: { text: "" },
+      delivery: "steer",
+    })
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+    const steered = ctx.calls.prompts[0]
+    assert.equal(steered.sessionID, "ses_test")
+    assert.equal(steered.delivery, "steer")
+    assert.ok(
+      steered.text.startsWith(
+        "opencode-mistral-vibe status: the snapshot below is the plugin's in-memory state - nothing was probed or fetched to build it.",
+      ),
+    )
+    assert.ok(
+      steered.text.includes('Account "Mistral Vibe" (mistral-vibe, main): connected'),
+      "the wiring's connection reader feeds the account line",
+    )
+    assert.ok(steered.text.includes("  Models: 1/2 authenticated"), "the stored catalog feeds the model counts")
+    assert.ok(
+      steered.text.includes("  Budget: 12.5 EUR remaining, resets in 1h 5m"),
+      "the seamed auto state feeds the budget line",
+    )
+    assert.ok(
+      steered.text.includes(
+        "  429 cooldown: cooling until 2026-12-03T15:02:30.000Z (in 2m 30s), 3 429s in the rolling 10-minute window",
+      ),
+      "the seamed auto state feeds the cooldown line",
+    )
+    assert.ok(
+      steered.text.includes("Catalog sources:\nMistral Vibe (mistral-vibe): cache"),
+      "the stored catalog feeds the catalog source",
+    )
+    assert.ok(
+      steered.text.includes(", pinned mistral-vibe 3.1.3, managed runtime: "),
+      "the runtime line renders the pinned version",
+    )
+    assert.ok(steered.text.endsWith(STATUS_FOOTER), "the auto-provider footer closes the message")
+  } finally {
+    await teardown()
+    _setStatusDeps(undefined)
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("a status assembly failure steers exactly ONE message carrying the real error", async () => {
+  const { _setStatusDeps } = await import("../src/status.ts")
+  _setStatusDeps({
+    now: () => {
+      throw new Error("clock exploded")
+    },
+  })
+  const ctx = mockContext({})
+  const teardown = await plugin.setup(ctx)
+  try {
+    await command(ctx, "opencode-mistral-vibe:status").execute({
+      sessionID: "ses_test",
+      prompt: { text: "" },
+      delivery: "steer",
+    })
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer even when the assembly fails")
+    assert.ok(
+      ctx.calls.prompts[0].text.startsWith("The status could not be assembled: "),
+      "the assembly failure names itself",
+    )
+    assert.ok(ctx.calls.prompts[0].text.includes("clock exploded"), "the steered failure carries the real cause")
+  } finally {
+    await teardown()
+    _setStatusDeps(undefined)
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the models command steers exactly ONE message with the cost lines and the honesty line", async () => {
+  const { _setStatusDeps } = await import("../src/status.ts")
+  const saved = {
+    type: "catalog",
+    version: "3.1.3",
+    source: "remote",
+    models: [
+      {
+        id: "zai-glm-5-3-flash",
+        name: "GLM Flash",
+        context: 5,
+        output: 5,
+        images: false,
+        efforts: [],
+        authenticated: true,
+      },
+      {
+        id: "mystery-model",
+        name: "Mystery",
+        context: 5,
+        output: 5,
+        images: false,
+        efforts: [],
+        authenticated: false,
+      },
+    ],
+  }
+  _setStatusDeps({
+    prices: () => ({ "zai-glm-5-3-flash": { input: 3, output: 4, cache: { read: 0.2, write: 0.1 } } }),
+  })
+  const ctx = mockContext({ saved })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await command(ctx, "opencode-mistral-vibe:models").execute({
+      sessionID: "ses_test",
+      prompt: { text: "" },
+      delivery: "steer",
+    })
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+    const steered = ctx.calls.prompts[0]
+    assert.equal(steered.sessionID, "ses_test")
+    assert.equal(steered.delivery, "steer")
+    assert.ok(
+      steered.text.startsWith(
+        "opencode-mistral-vibe models: the per-account lists below come from the plugin's in-memory catalogs.",
+      ),
+    )
+    assert.ok(steered.text.includes('Account "Mistral Vibe" (mistral-vibe):'))
+    assert.ok(
+      steered.text.includes(
+        "zai-glm-5-3-flash: authenticated, input 3 / output 4 / cache read 0.2 / cache write 0.1 USD per 1M tokens",
+      ),
+      "the seamed price table drives the cost line",
+    )
+    assert.ok(
+      steered.text.includes(
+        "mystery-model: not authenticated, no price entry yet (a blank cost in OpenCode means the same - never free usage)",
+      ),
+      "an unpriced model renders the honesty line with its authenticated state",
+    )
+    assert.ok(steered.text.endsWith(MODELS_FOOTER), "the refresh-and-union footer closes the message")
+  } finally {
+    await teardown()
+    _setStatusDeps(undefined)
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the refresh command without an auto provider steers the skip-reason summary once", async () => {
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const reloadsBefore = ctx.calls.reloads
+    await command(ctx, "opencode-mistral-vibe:refresh").execute({
+      sessionID: "ses_test",
+      prompt: { text: "" },
+      delivery: "steer",
+    })
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+    const steered = ctx.calls.prompts[0]
+    assert.equal(steered.sessionID, "ses_test")
+    assert.equal(steered.delivery, "steer")
+    assert.ok(
+      steered.text.startsWith(
+        "opencode-mistral-vibe refresh: the refresh ran on demand; the summary below is the state after it.",
+      ),
+    )
+    assert.ok(steered.text.includes(SKIP_REASON), "the skip states its reason")
+    assert.ok(ctx.calls.reloads > reloadsBefore, "the catalog refresh ran (refreshAllCatalogs was invoked)")
+    assert.ok(
+      steered.text.includes('Account "Mistral Vibe" (mistral-vibe): catalog remote, 4/4 models authenticated'),
+      "the post-refresh per-account line renders",
+    )
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the refresh command with an auto provider invokes both refresh functions and steers the ran-summary once", async () => {
+  const { _setBudgetFetcher, BUDGET_TTL_MS } = await import("../src/auto.ts")
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // The setup-time budget fetch must be complete (its inflight entries
+    // cleared) before the command runs, so the counting fetcher below sees
+    // only the command's own budget refresh.
+    await poll(
+      () => autoState("mistral-vibe-a").budget !== undefined && autoState("mistral-vibe-b").budget !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the setup-time budget fetch" },
+    )
+    // Age both budgets past the TTL so the command's own budget refresh has
+    // work to do, and count its fetches through the budget-fetcher seam.
+    const stale = Date.now() - BUDGET_TTL_MS - 60_000
+    recordBudget("mistral-vibe-a", { remaining: 1 }, stale)
+    recordBudget("mistral-vibe-b", { remaining: 2 }, stale)
+    let fetched = 0
+    _setBudgetFetcher(async () => {
+      fetched++
+      return { remaining: 42, currency: "EUR" }
+    })
+    const reloadsBefore = ctx.calls.reloads
+    try {
+      await command(ctx, "opencode-mistral-vibe:refresh").execute({
+        sessionID: "ses_test",
+        prompt: { text: "" },
+        delivery: "steer",
+      })
+      assert.equal(fetched, 2, "the command's budget refresh fetched both accounts (refreshBudgets invoked)")
+      assert.ok(
+        ctx.calls.reloads >= reloadsBefore + 2,
+        "the command's catalog refresh ran for both accounts (refreshAllCatalogs invoked)",
+      )
+      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+      const steered = ctx.calls.prompts[0]
+      assert.equal(steered.sessionID, "ses_test")
+      assert.equal(steered.delivery, "steer")
+      assert.ok(steered.text.startsWith("opencode-mistral-vibe refresh: "))
+      assert.ok(steered.text.includes(RAN_LINE), "the ran line names the auto cadence")
+      assert.ok(steered.text.includes("budget: 42 EUR remaining"), "the refreshed budgets render")
+    } finally {
+      _setBudgetFetcher(undefined)
+    }
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("a failed budget refresh surfaces its real cause in the summary and the command still steers once", async () => {
+  const { _setBudgetFetcher, BUDGET_TTL_MS } = await import("../src/auto.ts")
+  const ctx = mockContext({
+    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(
+      () => autoState("mistral-vibe-a").budget !== undefined && autoState("mistral-vibe-b").budget !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the setup-time budget fetch" },
+    )
+    const stale = Date.now() - BUDGET_TTL_MS - 60_000
+    recordBudget("mistral-vibe-a", { remaining: 1 }, stale)
+    recordBudget("mistral-vibe-b", { remaining: 2 }, stale)
+    _setBudgetFetcher(async () => {
+      throw new Error("quota exceeded")
+    })
+    try {
+      await command(ctx, "opencode-mistral-vibe:refresh").execute({
+        sessionID: "ses_test",
+        prompt: { text: "" },
+        delivery: "steer",
+      })
+      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer - a refresh failure never breaks the command")
+      const steered = ctx.calls.prompts[0]
+      assert.ok(steered.text.includes(RAN_LINE))
+      assert.ok(
+        steered.text.includes("budget: fetch failed (real cause: quota exceeded)"),
+        "the refresh failure's real cause renders in the summary",
+      )
+    } finally {
+      _setBudgetFetcher(undefined)
+    }
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the doctor command steers exactly ONE message from the seeded probes", async () => {
+  const { _setDoctorDeps } = await import("../src/doctor.ts")
+  const { LOG_POINTERS } = await import("../src/report.ts")
+  const catalog = {
+    type: "catalog",
+    version: "3.1.3",
+    source: "remote",
+    models: [
+      { id: "model-a", name: "A", context: 5, output: 5, images: false, efforts: [], authenticated: true },
+      { id: "model-b", name: "B", context: 5, output: 5, images: false, efforts: [], authenticated: false },
+    ],
+  }
+  _setDoctorDeps({
+    probeVersion: async () => "3.1.3",
+    store: async () => ({ state: "exists-readable" }),
+    backend: async () => ({ ok: true }),
+    bridge: async () => ({ catalog }),
+    log: async () => ({ exists: true, size: 1234 }),
+  })
+  const ctx = mockContext({})
+  const teardown = await plugin.setup(ctx)
+  try {
+    await command(ctx, "opencode-mistral-vibe:doctor").execute({
+      sessionID: "ses_test",
+      prompt: { text: "" },
+      delivery: "steer",
+    })
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+    const steered = ctx.calls.prompts[0]
+    assert.equal(steered.sessionID, "ses_test")
+    assert.equal(steered.delivery, "steer")
+    assert.ok(
+      steered.text.startsWith("opencode-mistral-vibe doctor: five subsystem probes below"),
+      "the doctor header opens the message",
+    )
+    assert.ok(
+      steered.text.includes(`Interpreter: ${vibePython()}`),
+      "the wiring's resolvePython feeds the runtime probe",
+    )
+    assert.ok(
+      steered.text.includes("mistral-vibe version: 3.1.3 (compatible with the pinned 3.1.x gate)"),
+      "the seamed version probe feeds the gate verdict",
+    )
+    assert.ok(
+      steered.text.includes(
+        `Mistral Vibe (mistral-vibe, main): store ${join(homedir(), ".vibe", "file_keyring.json")} exists-readable`,
+      ),
+      "the wiring's accounts feed the store sections",
+    )
+    assert.ok(
+      steered.text.includes(`vibe_file_keyring under ${vibePython()}: loadable`),
+      "the seamed backend probe feeds the backend section",
+    )
+    assert.ok(
+      steered.text.includes("Mistral Vibe (mistral-vibe): probe ok: catalog remote, 1/2 models authenticated"),
+      "the seamed bridge probe feeds the bridge section",
+    )
+    assert.ok(
+      steered.text.includes(
+        `${LOG_POINTERS.path}: present, 1234 bytes (cap 100000 bytes, rotations .1/.2/.3 with the oldest dropped)`,
+      ),
+      "the seamed log stat renders",
+    )
+  } finally {
+    await teardown()
+    _setDoctorDeps(undefined)
     delete process.env.FAKE_BRIDGE_SCENARIO
   }
 })
