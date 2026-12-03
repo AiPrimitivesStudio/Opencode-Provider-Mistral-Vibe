@@ -35,6 +35,8 @@ Run `/opencode-mistral-vibe:login Mistral Vibe` inside OpenCode - it works on ev
 
 It opens a browser to sign in to Mistral and stores the credential once in `~/.vibe` (shared with the vibe CLI, should you ever install it). Then `/connect` -> **Mistral Vibe** -> pick a model in `/models`, and start prompting. Prefer doing it from a terminal? That path - and why it must not be used on Windows - is in the [docs](docs/reference.md#manual-login).
 
+Run `/opencode-mistral-vibe:help` any time to see every command the plugin offers with a short description of each, together with a compact summary of the options and links to the docs.
+
 ### Adding another account
 
 A second Vibe plan? Each configured account becomes its own provider. Adding one is a one-line `accounts` entry in the plugin options. Run `/opencode-mistral-vibe:login Work` inside OpenCode and sign in when the browser opens - details in the [docs](docs/reference.md#multiple-accounts). From two configured accounts on, a `mistral-vibe-auto` provider also appears and picks the account per request (remaining budget + rate-limit awareness) - [the details](docs/reference.md#auto-provider).
