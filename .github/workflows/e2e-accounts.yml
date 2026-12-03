@@ -14,6 +14,10 @@ name: 02 - E2E Accounts (optional)
 # chmod do not exist; the job-level default forces bash (Git for Windows
 # ships it on the runner), so every step below is portable POSIX.
 #
+# INSTALL ROUTE: the "Validate the github install route" step proves the
+# documented install command (README quick start) against the dispatched ref,
+# through opencode's own installer, isolated via the four XDG vars.
+#
 # SECURITY INVARIANTS (the "never write username or keys" guarantee):
 # - The two secrets hold the raw file_keyring JSON contents. GitHub Actions
 #   automatically masks registered secret values in ALL log output, so the
@@ -141,6 +145,54 @@ jobs:
       - name: E2E - isolated two-account server (one real completion, ~$0.002)
         working-directory: package
         run: node --import ./test/loader.mjs --experimental-transform-types --test test/e2e.isolated.test.mjs
+
+      # Always runs (not only-on-failure, so the diagnose step below still
+      # sees any suite failure). Design facts baked in: the spec MUST carry
+      # ::path:package - the repo root has no package.json, so a bare
+      # github:owner/repo#ref fails by design; bare `npm install` cannot
+      # install this repo (npm drops the ::path: subdir during resolution),
+      # so the validation goes through `opencode plugin add` itself - that IS
+      # the surface users hit; the four XDG vars (CONFIG/DATA/CACHE/STATE)
+      # point at scratch dirs so the step is hermetic and writes nothing to
+      # the runner's real config (HOME is already ephemeral on runners, but
+      # the isolation makes the step deterministic and mirrors the local-test
+      # recipe); no secrets involved - this repo and ref are public.
+      - name: Validate the github install route (the documented quick-start command)
+        run: |
+          REF="${{ inputs.ref || github.ref }}"
+          REF="${REF#refs/heads/}"
+          INSTALL_TEST="$RUNNER_TEMP/plugin-install-route"
+          mkdir -p "$INSTALL_TEST/xdg-config" "$INSTALL_TEST/xdg-data" "$INSTALL_TEST/xdg-cache" "$INSTALL_TEST/xdg-state" "$INSTALL_TEST/workspace"
+          export XDG_CONFIG_HOME="$INSTALL_TEST/xdg-config"
+          export XDG_DATA_HOME="$INSTALL_TEST/xdg-data"
+          export XDG_CACHE_HOME="$INSTALL_TEST/xdg-cache"
+          export XDG_STATE_HOME="$INSTALL_TEST/xdg-state"
+          cd "$INSTALL_TEST/workspace"
+          spec="github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#${REF}::path:package"
+          opencode plugin add "$spec"
+
+          config="$XDG_CONFIG_HOME/opencode/opencode.json"
+          if [ ! -f "$config" ]; then
+            echo "the isolated opencode config was never written: $config" >&2
+            exit 1
+          fi
+          if ! grep -qF "$spec" "$config"; then
+            echo "the isolated config does not contain the plugin spec: $spec" >&2
+            exit 1
+          fi
+
+          expected="$(cd "$GITHUB_WORKSPACE" && node -p "require('./package/package.json').version")"
+          installed_json="$(find "$XDG_DATA_HOME" "$XDG_CACHE_HOME" -type f -path '*@aiprimitivesstudio/opencode-mistral-vibe/package.json' 2>/dev/null | head -n 1)"
+          if [ -z "$installed_json" ]; then
+            echo "the installed plugin's package.json was not found under the isolated XDG data/cache area" >&2
+            exit 1
+          fi
+          installed="$(node -p "require(process.argv[1]).version" "$installed_json")"
+          if [ "$installed" != "$expected" ]; then
+            echo "installed version $installed does not match the dispatched ref's version $expected (stale-ref or cached-install drift)" >&2
+            exit 1
+          fi
+          echo "install route OK: $spec (ref: $REF, installed version: $installed)"
 
       # Only when a suite failed: run the real bridge against a copy of the
       # main store and print the REAL cause of a remote-catalog/auth failure
