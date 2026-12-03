@@ -48,22 +48,19 @@ flowchart LR
     subgraph opencode["OpenCode - everything you already use"]
         loop["Sessions, prompts, skills, tools, agent loop"]
     end
-    subgraph vibe["Mistral Vibe - used for exactly two things"]
+    subgraph vibe["Mistral Vibe CLI - used for exactly two things"]
         cred["Your Vibe credential"]
         calls["Plan-billed model calls (Vibe's own completion adapter)"]
     end
-    mistral["Mistral API - metered against your Vibe plan"]
+    subgraph mistral["Mistral API"]
+        metered["Metered against your Vibe plan"]
+    end
     loop -->|"one bridge process per model request"| calls
     cred -.->|"signs the call"| calls
     calls -->|"HTTPS with Vibe's own client identity"| mistral
 ```
 
-OpenCode keeps ownership of everything you already use: sessions, history,
-prompts, skills, tools, approvals and the agent loop. Vibe never manages any of
-it - it contributes exactly two things: the OIDC credential, and the completion
-adapter that sends each model call with Vibe's own client identity (so Mistral
-bills your plan, not a raw API budget). The only thing that leaves the machine
-is that one HTTPS call.
+OpenCode keeps ownership of everything you already use: sessions, history, prompts, skills, tools, approvals and the agent loop. Vibe never manages any of it - it contributes exactly two things: the OIDC credential, and the completion adapter that sends each model call with Vibe's own client identity (so Mistral bills your plan, not a raw API budget). The only thing that leaves the machine is that one HTTPS call.
 
 ## Configuration
 
@@ -75,42 +72,25 @@ One plugin, several Vibe accounts: list them under `accounts` and each becomes i
 
 ## Windows: the OIDC browser-login fix
 
-On Windows, the stock Vibe OIDC browser login cannot store its credential:
-Windows Credential Manager rejects the OIDC token blob (WinError 1783,
-[mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)),
-so a bare `vibe --setup` always fails there. **This plugin ships the fix** -
-a file-based keyring backend that is part of the package itself (nothing to
-install by hand) - and every login it performs launches the browser setup
-with that backend selected: the first login
-(`/opencode-mistral-vibe:login <account>`) and every added account alike.
-If you already have a working `~/.vibe` login, nothing changes for you.
+On Windows, the stock Vibe OIDC browser login cannot store its credential: Windows Credential Manager rejects the OIDC token blob (WinError 1783, [mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)), so a bare `vibe --setup` always fails there. **This plugin ships the fix** - a file-based keyring backend that is part of the package itself (nothing to install by hand) - and every login it performs launches the browser setup with that backend selected: the first login (`/opencode-mistral-vibe:login <account>`) and every added account alike. If you already have a working `~/.vibe` login, nothing changes for you.
 
 ## Update notifications
 
-When a newer version of the plugin is available, the plugin tells you - at
-most once every 30 days per client you use (CLI, desktop app or website). The
-toast shows the new version and the upgrade command; the desktop app adds an
-Upgrade button. Set `updateCheck: false` to silence all of it. On demand, the
-`/opencode-mistral-vibe:version` command shows the installed version, the
-latest on npm and the upgrade command.
+When a newer version of the plugin is available, the plugin tells you - at most once every 30 days per client you use (CLI, desktop app or website). The toast shows the new version and the upgrade command; the desktop app adds an Upgrade button. Set `updateCheck: false` to silence all of it. On demand, the `/opencode-mistral-vibe:version` command shows the installed version, the latest on npm and the upgrade command.
 
 ## When something fails
 
-Errors are never masked: you see the actual HTTP status, quota or auth error,
-and when OIDC credential resolution fails the plugin also reports what it
-observed on the network. Error examples, rate limits (429) and the bridge
-diagnostics log: see [docs/reference.md](docs/reference.md#troubleshooting).
+Errors are never masked: you see the actual HTTP status, quota or auth error, and when OIDC credential resolution fails the plugin also reports what it observed on the network. Error examples, rate limits (429) and the bridge diagnostics log: see [docs/reference.md](docs/reference.md#troubleshooting).
 
 ## Documentation
 
-| Doc                                    | What is inside                                                                                                                                                                                                                                     |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Doc                                    | What is inside                                                                                                                                                                                                                                             |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [docs/reference.md](docs/reference.md) | Configuration (the complete options table and examples), runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (credential naming, the onboarding flow), all troubleshooting (errors, rate limits, diagnostics log) |
-| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (provider-per-account, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                  |
+| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (provider-per-account, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                          |
 
 ## License
 
-MIT. Vibe is installed separately and remains subject to its own license and
-service terms.
+MIT. Vibe is installed separately and remains subject to its own license and service terms.
 
 Based on the original idea of [opencode-with-vibe](https://github.com/ilyhalight/opencode-with-vibe).
