@@ -20,10 +20,13 @@ import {
   collectStatus,
 } from "./status.js"
 import { offered } from "./efforts.js"
-import { API_PRICES } from "./prices.js"
+import { priceFor, recordCatalogPrices, _resetPrices } from "./prices.js"
 
 const apiCost = (modelID: string): Model.Cost[] => {
-  const price = API_PRICES[modelID]
+  // Live price fetched by the bridge with the catalog; no static table, so
+  // the reported cost can never drift from the published prices. A model
+  // without a fetched price reports no cost (blank - never "free").
+  const price = priceFor(modelID)
   if (!price) return []
   return [
     Schema.decodeSync(Model.Cost)({
@@ -81,6 +84,9 @@ export default Plugin.define({
     // Wipe any auto state a previous plugin instance left behind (budgets,
     // 429 cooldowns, in-flight budget fetches): a reload starts clean.
     resetAutoState()
+    // Same for the live price store: it is re-seeded from the persisted
+    // catalogs below and refreshed with every catalog probe.
+    _resetPrices()
     // opencode.json plugin options are the ONLY configuration path: resolve
     // once from context.options and thread explicitly into the modules.
     // (Test seams such as the bridge script stay injection-only.)
@@ -96,6 +102,10 @@ export default Plugin.define({
       const saved = Catalog.safeParse(await ctx.storage.get(`catalog:${account.id}`))
       catalogs.set(account.id, saved.success ? saved.data : { type: "catalog", version: "", models: [] })
     }
+    // Seed the live price store from the persisted catalogs (each carries the
+    // prices the bridge fetched when it was stored) before any provider
+    // registration reads apiCost().
+    for (const catalog of catalogs.values()) recordCatalogPrices(catalog)
     // The per-model registration mapping, shared by the per-account providers
     // and the derived auto union below.
     const modelInfo = (providerId: Provider.ID, model: Catalog["models"][number]) => ({
@@ -174,7 +184,13 @@ export default Plugin.define({
       const problem = await run(
         { type: "probe" },
         (event) => {
-          if (event.type === "catalog") catalogs.set(account.id, event)
+          if (event.type === "catalog") {
+            catalogs.set(account.id, event)
+            // Record the freshly fetched prices BEFORE the provider reload
+            // below rebuilds modelInfo, so the new costs land in the same
+            // reload. Models without a price keep their last-good entry.
+            recordCatalogPrices(event)
+          }
         },
         AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
         account,

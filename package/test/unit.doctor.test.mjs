@@ -252,8 +252,8 @@ test("the real bridge probe returns the fake bridge's catalog source and authent
   try {
     const probe = await probeBridge({ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined })
     assert.equal(probe.catalog?.source, "remote")
-    assert.equal(probe.catalog?.models.length, 4)
-    assert.equal(probe.catalog?.models.filter((model) => model.authenticated).length, 4)
+    assert.equal(probe.catalog?.models.length, 5)
+    assert.equal(probe.catalog?.models.filter((model) => model.authenticated).length, 5)
   } finally {
     delete process.env.FAKE_BRIDGE_SCENARIO
   }

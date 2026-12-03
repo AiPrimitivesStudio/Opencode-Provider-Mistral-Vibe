@@ -14,7 +14,7 @@ const {
   buildModelsMessage,
   _setStatusDeps,
 } = await import("../src/status.ts")
-const { API_PRICES } = await import("../src/prices.ts")
+const { recordCatalogPrices, _resetPrices } = await import("../src/prices.ts")
 
 const NOW = Date.parse("2026-12-03T15:00:00.000Z")
 
@@ -31,11 +31,12 @@ const FOOTER_MODELS =
 const NO_PRICE = "no price entry yet (a blank cost in OpenCode means the same - never free usage)"
 
 // A valid stored-catalog shape (what ctx.storage.get("catalog:<id>") returns).
+// Model entries are [id, authenticated] or [id, authenticated, livePrice].
 const catalogRaw = (source, models) => ({
   type: "catalog",
   version: "3.1.3",
   ...(source === undefined ? {} : { source }),
-  models: models.map(([id, authenticated]) => ({
+  models: models.map(([id, authenticated, price]) => ({
     id,
     name: id,
     context: 5,
@@ -43,8 +44,15 @@ const catalogRaw = (source, models) => ({
     images: false,
     efforts: [],
     authenticated,
+    ...(price === undefined ? {} : { price }),
   })),
 })
+
+// A seam price snapshot standing in for the bridge-fetched live prices.
+const SEAM_PRICES = {
+  "zai-glm-5-3-flash": { input: 0.15, output: 0.5, cache: { read: 0.03, write: 0 } },
+  "zai-glm-5-3": { input: 1.4, output: 4.4, cache: { read: 0.14, write: 0 } },
+}
 
 const THREE = [
   ["zai-glm-5-3-flash", true],
@@ -71,7 +79,7 @@ const deps = (overrides = {}) => ({
   auto: () => ({ id: "mistral-vibe-auto", name: "Mistral Vibe Auto" }),
   python: async () => "C:/runtime/Scripts/python.exe",
   managed: () => "C:/managed/3.1.3/Scripts/python.exe",
-  prices: () => API_PRICES,
+  prices: () => SEAM_PRICES,
   now: () => NOW,
   ...overrides,
 })
@@ -288,7 +296,7 @@ test("the refresh summary: the post-refresh state, a failed budget with its real
 })
 
 // (7) the models sections
-test("the models sections: per-account heads, cost lines from API_PRICES, the no-price-entry honesty line, authenticated states, the refresh footer", async () => {
+test("the models sections: per-account heads, cost lines from the live price snapshot, the free-tier zero, the no-price-entry honesty line, authenticated states, the refresh footer", async () => {
   const message = buildModelsMessage(
     await collectModels(
       deps({
@@ -301,6 +309,7 @@ test("the models sections: per-account heads, cost lines from API_PRICES, the no
             ? catalogRaw("remote", [
                 ["zai-glm-5-3-flash", true],
                 ["mystery-model", true],
+                ["zai-glm-5-3-flash-vibe-free", true],
               ])
             : catalogRaw("local", [["zai-glm-5-3", false]]),
       }),
@@ -314,6 +323,12 @@ test("the models sections: per-account heads, cost lines from API_PRICES, the no
     ),
   )
   assert.ok(message.includes(`mystery-model: authenticated, ${NO_PRICE}`))
+  assert.ok(
+    message.includes(
+      "zai-glm-5-3-flash-vibe-free: authenticated, input 0 / output 0 / cache read 0 / cache write 0 USD per 1M tokens",
+    ),
+    "the named free tier renders its explicit zero even without a fetched price",
+  )
   assert.ok(message.includes('Account "Work" (mistral-vibe-work):'))
   assert.ok(
     message.includes(
@@ -427,18 +442,44 @@ test("_setStatusDeps(undefined) restores the production defaults; an explicit de
   assert.equal(production.accounts.ok, false, "without the wiring the account reader's real cause renders inline")
   assert.ok(production.accounts.cause.includes("supplied by the command wiring"))
   assert.ok(production.accounts.cause.includes("config.accounts"))
+  // The production prices default is the live price store (bridge-fetched,
+  // seeded from catalogs via recordCatalogPrices) - never a static table.
+  _resetPrices()
+  recordCatalogPrices(
+    catalogRaw("remote", [
+      ["zai-glm-5-3-flash", true, { input: 0.15, output: 0.5, cache_read: 0.03 }],
+      ["zai-glm-5-3-flash-vibe-free", true],
+      ["mistral-large-4-0", false],
+    ]),
+  )
   const productionModels = buildModelsMessage(
     await collectModels({
       accounts: async () => [{ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }],
-      catalog: async () => catalogRaw("cache", THREE),
+      catalog: async () =>
+        catalogRaw("remote", [
+          ["zai-glm-5-3-flash", true],
+          ["zai-glm-5-3-flash-vibe-free", true],
+          ["mistral-large-4-0", false],
+        ]),
     }),
   )
   assert.ok(
     productionModels.includes(
       "zai-glm-5-3-flash: authenticated, input 0.15 / output 0.5 / cache read 0.03 / cache write 0 USD per 1M tokens",
     ),
-    "the production prices default is the real API_PRICES table",
+    "the production prices default renders prices recorded from the fetched catalog",
   )
+  assert.ok(
+    productionModels.includes(
+      "zai-glm-5-3-flash-vibe-free: authenticated, input 0 / output 0 / cache read 0 / cache write 0 USD per 1M tokens",
+    ),
+    "the named free tier renders zero without any stored price",
+  )
+  assert.ok(
+    productionModels.includes(`mistral-large-4-0: not authenticated, ${NO_PRICE}`),
+    "a model with no fetched price renders the honesty line from the empty store",
+  )
+  _resetPrices()
   const productionRefresh = await collectRefresh({})
   assert.equal(productionRefresh.auto.ok, false, "without the wiring the auto reader's real cause renders inline")
   assert.ok(productionRefresh.auto.cause.includes("supplied by the command wiring"))
