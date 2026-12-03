@@ -102,6 +102,8 @@ On Windows a bare `vibe --setup` ALWAYS fails (the OIDC browser-login bug, mistr
 
 When something fails, `/opencode-mistral-vibe:report` collects the plugin version, platform, per-account connection statuses and the diagnostics-log pointers, and the agent drafts the GitHub issue with you and posts it only after your approval - see [Troubleshooting](#troubleshooting).
 
+For an overview of every command in one place, `/opencode-mistral-vibe:help` prints the full command list with a one-line description each, the options summary with its defaults, and the documentation links.
+
 ## Multiple accounts
 
 The `accounts` option turns one plugin into several independent Vibe providers - each with its own model catalog, its own connection status in `/connect`, billed to its own plan. The full setup example is in [Configuration](#configuration); the option's shape:
