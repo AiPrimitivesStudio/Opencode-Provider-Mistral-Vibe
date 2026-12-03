@@ -100,6 +100,8 @@ For those who prefer the terminal, macOS/Linux users can log in by running the p
 
 On Windows a bare `vibe --setup` ALWAYS fails (the OIDC browser-login bug, mistral-vibe#841 - Windows Credential Manager rejects the token blob) - use the plugin's command `/opencode-mistral-vibe:login <account>` instead on every platform; it launches the setup with the fix the plugin ships and confirms in the session.
 
+When something fails, `/opencode-mistral-vibe:report` collects the plugin version, platform, per-account connection statuses and the diagnostics-log pointers, and the agent drafts the GitHub issue with you and posts it only after your approval - see [Troubleshooting](#troubleshooting).
+
 ## Multiple accounts
 
 The `accounts` option turns one plugin into several independent Vibe providers - each with its own model catalog, its own connection status in `/connect`, billed to its own plan. The full setup example is in [Configuration](#configuration); the option's shape:
@@ -207,10 +209,4 @@ pick a different model or plan.
 
 ### The bridge diagnostics log
 
-When the bridge itself fails, it appends a redacted record to
-`~/.vibe/opencode-mistral-vibe-errors.log` (rotating: at ~100 KB the file
-shifts to `.1`, `.2`, `.3` and the oldest is dropped, so the footprint stays
-bounded). Each record holds the traceback, the real HTTP status, the
-allowlisted rate-limit response headers and the request URL - enough to see
-exactly what Mistral returned without any credential material. The file is
-yours to delete at any time; the plugin never reads it back.
+When the bridge itself fails, it appends a redacted record to `~/.vibe/opencode-mistral-vibe-errors.log` (rotating: at ~100 KB the file shifts to `.1`, `.2`, `.3` and the oldest is dropped, so the footprint stays bounded). Each record holds the traceback, the real HTTP status, the allowlisted rate-limit response headers and the request URL - enough to see exactly what Mistral returned without any credential material. The file is yours to delete at any time; the plugin itself never reads it back, but `/opencode-mistral-vibe:report` points the agent at it (path, rotation, redaction) so the agent can read the tail with its own tools when drafting the issue.
