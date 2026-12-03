@@ -1,7 +1,7 @@
 import type { Account } from "./config.js"
 import { autoState as readAutoState, type AutoAccountState } from "./auto.js"
 import { REQUIRED_VIBE_VERSION } from "./runtime.js"
-import { API_PRICES, type ApiPrice } from "./prices.js"
+import { priceTable, resolvePrice, type ApiPrice } from "./prices.js"
 import { Catalog } from "./protocol.js"
 import type { Field } from "./report.js"
 
@@ -15,8 +15,9 @@ import type { Field } from "./report.js"
 // - status reads ONLY existing in-memory state: no fresh probes, no fetches;
 //   the runtime line uses the never-install resolution path (resolvePython);
 // - the refresh summary is a pure function over the post-refresh inputs the
-//   command wiring hands in; the models list renders API_PRICES costs with
-//   the never-free honesty line for models without a price entry;
+//   command wiring hands in; the models list renders the LIVE prices the
+//   bridge fetched with the catalog (no static table) plus the never-free
+//   honesty line for models without a price entry;
 // - each builder assembles exactly ONE message; the command layer steers it.
 
 /** A collected value or its real failure cause. */
@@ -97,7 +98,7 @@ export interface StatusDeps {
   python?: () => Promise<string>
   /** The managed runtime's interpreter, or undefined (managedRuntime(runtimeBase()), via the wiring). */
   managed?: () => string | undefined
-  /** The price table. Production default: API_PRICES. */
+  /** The price snapshot. Production default: the live price store (bridge-fetched). */
   prices?: () => Record<string, ApiPrice>
   /** The clock (injected for deterministic resets-in and cooldown rendering). */
   now?: () => number
@@ -165,7 +166,7 @@ const resolveDeps = (deps: StatusDeps): Wiring => ({
   auto: deps.auto ?? seam?.auto ?? defaultAuto,
   python: deps.python ?? seam?.python ?? defaultPython,
   managed: deps.managed ?? seam?.managed ?? defaultManaged,
-  prices: deps.prices ?? seam?.prices ?? (() => API_PRICES),
+  prices: deps.prices ?? seam?.prices ?? priceTable,
   now: deps.now ?? seam?.now ?? Date.now,
 })
 
@@ -421,7 +422,7 @@ const renderModelLine = (
 ): string => {
   const state = model.authenticated ? "authenticated" : "not authenticated"
   if (!prices.ok) return `${model.id}: ${state}, cost: unknown (real cause: ${prices.cause})`
-  const price = prices.value[model.id]
+  const price = resolvePrice(prices.value, model.id)
   if (!price) return `${model.id}: ${state}, ${NO_PRICE}`
   return (
     `${model.id}: ${state}, input ${price.input} / output ${price.output} / ` +

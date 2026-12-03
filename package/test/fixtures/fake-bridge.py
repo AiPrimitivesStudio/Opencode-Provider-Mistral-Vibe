@@ -13,6 +13,7 @@ CATALOG = {
     "type": "catalog",
     "version": "3.1.3",
     "source": "remote",
+    "prices_source": "remote",
     "models": [
         {
             "id": "fake-model",
@@ -31,6 +32,7 @@ CATALOG = {
             "images": False,
             "efforts": ["low", "high"],
             "authenticated": True,
+            "price": {"input": 0.15, "output": 0.5, "cache_read": 0.03},
         },
         {
             "id": "deepseek-v4-1-flash-1017",
@@ -39,6 +41,16 @@ CATALOG = {
             "output": 200,
             "images": False,
             "efforts": ["low", "medium", "high"],
+            "authenticated": True,
+            "price": {"input": 0.3, "output": 1.2, "cache_read": 0.007},
+        },
+        {
+            "id": "zai-glm-5-3-flash-vibe-free",
+            "name": "GLM Flash Free",
+            "context": 2000,
+            "output": 200,
+            "images": False,
+            "efforts": ["low", "high"],
             "authenticated": True,
         },
         {

@@ -271,26 +271,35 @@ test("refresh failures log the real error message", async () => {
   }
 })
 
-test("registered models carry costs, filtered effort variants and hidden handling", async () => {
+test("registered models carry bridge-fetched live costs, filtered effort variants and hidden handling", async () => {
   const ctx = mockContext({ connection: CONNECTION })
   const teardown = await plugin.setup(ctx)
   try {
     const models = ctx.calls.providerAdd.models
     const priced = models.find((model) => model.id === "zai-glm-5-3-flash")
     assert.ok(priced, "the priced fixture model must be registered")
-    assert.equal(priced.cost.length, 1, "a model with an API_PRICES entry must report a cost")
-    assert.equal(priced.cost[0].input, 0.15)
+    assert.equal(priced.cost.length, 1, "a model with a bridge-fetched price must report a cost")
+    assert.equal(priced.cost[0].input, 0.15, "the cost comes from the catalog event's live price, not a static table")
     assert.deepEqual(
       priced.variants.map((variant) => variant.settings.effort),
       ["low", "high"],
     )
     const filtered = models.find((model) => model.id === "deepseek-v4-1-flash-1017")
     assert.ok(filtered, "the fallback fixture model must be registered")
+    assert.equal(filtered.cost.length, 1, "the deepseek fixture model carries its live price too")
+    assert.equal(filtered.cost[0].input, 0.3)
     assert.deepEqual(
       filtered.variants.map((variant) => variant.settings.effort),
       ["low", "high"],
       "a refused effort level must be filtered from the offered variants",
     )
+    const free = models.find((model) => model.id === "zai-glm-5-3-flash-vibe-free")
+    assert.ok(free, "the free-tier fixture model must be registered")
+    assert.equal(free.cost.length, 1, "the named free tier reports an explicit zero cost")
+    assert.equal(free.cost[0].input, 0)
+    const unpriced = models.find((model) => model.id === "fake-model")
+    assert.ok(unpriced, "the unpriced fixture model must be registered")
+    assert.equal(unpriced.cost.length, 0, "a model with no fetched price reports no cost (blank, never free)")
     const hidden = models.find((model) => model.id === "hidden-model")
     assert.ok(hidden, "the hidden fixture model must be registered")
     assert.equal(hidden.enabled, false, "a hidden model must be registered disabled")
@@ -1289,7 +1298,7 @@ test("the refresh command without an auto provider steers the skip-reason summar
     assert.ok(steered.text.includes(SKIP_REASON), "the skip states its reason")
     assert.ok(ctx.calls.reloads > reloadsBefore, "the catalog refresh ran (refreshAllCatalogs was invoked)")
     assert.ok(
-      steered.text.includes('Account "Mistral Vibe" (mistral-vibe): catalog remote, 4/4 models authenticated'),
+      steered.text.includes('Account "Mistral Vibe" (mistral-vibe): catalog remote, 5/5 models authenticated'),
       "the post-refresh per-account line renders",
     )
   } finally {

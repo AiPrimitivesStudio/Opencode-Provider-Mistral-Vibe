@@ -4,6 +4,10 @@ export const Catalog = z.object({
   type: z.literal("catalog"),
   version: z.string(),
   source: z.enum(["remote", "cache", "local"]).optional(),
+  // Where the per-model `price` entries came from: fetched live on this probe,
+  // the bridge's last-good disk cache, or never fetched. Absent in catalogs
+  // stored before prices existed.
+  prices_source: z.enum(["remote", "cache", "none"]).optional(),
   models: z.array(
     z.object({
       id: z.string(),
@@ -14,6 +18,17 @@ export const Catalog = z.object({
       efforts: z.array(z.string()),
       authenticated: z.boolean(),
       hidden: z.boolean().optional(),
+      // Live USD-per-1M-token price fetched by the bridge (models.dev, mirroring
+      // mistral.ai/pricing), matched by id or catalog alias. Absent when the
+      // model has no known live price - never a static fallback.
+      price: z
+        .object({
+          input: z.number().nonnegative(),
+          output: z.number().nonnegative(),
+          cache_read: z.number().nonnegative().optional(),
+          cache_write: z.number().nonnegative().optional(),
+        })
+        .optional(),
     }),
   ),
 })

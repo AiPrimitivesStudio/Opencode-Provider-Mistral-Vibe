@@ -63,10 +63,18 @@ Each configured account is a fully separate vertical slice, keyed off
 
 ## Cost reporting
 
-Costs are reported from a maintained price table (`API_PRICES` in
-`package/src/prices.ts`, official Mistral API rates per 1M tokens), because
-Vibe bills the workspace balance at exactly those rates. A blank cost in
-OpenCode means the model has no entry in the table yet - **not** free usage.
+Costs are reported from **live** prices, never a shipped table: on every
+catalog probe the bridge fetches the public Mistral price list (models.dev,
+which mirrors mistral.ai/pricing; USD per 1M tokens - the model-catalog
+endpoint itself carries no pricing), matches each served model by id or
+catalog alias, and attaches the price to the catalog event. The last good
+payload is cached on disk next to Vibe's catalog cache
+(`prices_source: remote|cache|none` on the event). `package/src/prices.ts`
+is only a last-good store fed by those events, plus the `-vibe-free` suffix
+rule: the named free tier is an explicit zero and is never alias-matched to
+its paid sibling. Vibe bills the workspace balance at exactly these rates. A
+blank cost in OpenCode means the model has no fetched price yet - **not**
+free usage.
 
 ## Scope and limitations
 

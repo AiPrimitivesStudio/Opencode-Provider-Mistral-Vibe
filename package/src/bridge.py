@@ -147,6 +147,137 @@ def extract_oidc_token(extra_headers):
 BUDGET_TIMEOUT_S = 10
 BUDGET_PATH = "billing/budget"
 
+# Live model prices. The Vibe model-catalog endpoint carries no pricing and no
+# first-party pricing route answers under the OIDC credential, so the bridge
+# polls the machine-readable public price list (models.dev, which mirrors
+# mistral.ai/pricing) on every catalog probe - never a shipped static table
+# that can drift. The last good payload is cached on disk next to Vibe's own
+# catalog cache. Fail-open by design: any fetch/parse error falls back to the
+# cache, then to no prices, and a model without a price simply ships without
+# one (the plugin renders an honest "no price entry" line - never an invented
+# number). The request carries no credential.
+PRICES_URL = "https://models.dev/api.json"
+PRICES_TIMEOUT_S = 5
+PRICES_CACHE_FILE = "opencode-mistral-vibe-prices.json"
+
+
+def price_cache_path():
+    from vibe.core.paths import MODEL_CATALOG_CACHE_FILE
+
+    return os.path.join(os.path.dirname(MODEL_CATALOG_CACHE_FILE.path), PRICES_CACHE_FILE)
+
+
+def extract_mistral_prices(payload):
+    """Validate a models.dev payload into {model key: price fragment}.
+
+    Pure so it is testable in isolation. Only finite, non-negative numbers
+    survive; a malformed entry drops that model only - never an invented price.
+    """
+    prices = {}
+    try:
+        models = payload.get("mistral", {}).get("models", {})
+    except AttributeError:
+        return prices
+    if not isinstance(models, dict):
+        return prices
+    for model_id, info in models.items():
+        if not isinstance(model_id, str) or not isinstance(info, dict):
+            continue
+        cost = info.get("cost")
+        if not isinstance(cost, dict):
+            continue
+        entry = {}
+        for key in ("input", "output"):
+            value = cost.get(key)
+            if _finite_number(value) and value >= 0:
+                entry[key] = value
+            else:
+                entry = None
+                break
+        if entry is None:
+            continue
+        for key in ("cache_read", "cache_write"):
+            value = cost.get(key)
+            if _finite_number(value) and value >= 0:
+                entry[key] = value
+        prices[model_id] = entry
+    return prices
+
+
+# The Vibe plan's free tier is named, not priced: the public price list does
+# not list "-vibe-free" models, but their catalog entry aliases the paid
+# sibling (zai-glm-5-3-flash-vibe-free aliases zai-glm-5-3-flash), so alias
+# matching would attach the PAID price to the free model. The name wins: such
+# models ship without a price and the TS side applies the explicit zero.
+FREE_MODEL_SUFFIX = "-vibe-free"
+
+
+def match_model_price(model_id, catalog, prices):
+    """The live price for one served model, matched by id or any catalog alias.
+
+    The served catalog keys models by alias while the price list keys by the
+    publisher's canonical id (served `mistral-large-4-0` is priced as
+    `mistral-large-4`), so every alias of the model's catalog entry is tried.
+    None when no live price is known - the caller then omits the field.
+    """
+    if not prices or model_id.endswith(FREE_MODEL_SUFFIX):
+        return None
+    keys = [model_id]
+    if catalog is not None:
+        for entry in catalog.models:
+            if entry.id == model_id or model_id in entry.aliases:
+                keys.append(entry.id)
+                keys.extend(entry.aliases)
+    for key in keys:
+        price = prices.get(key)
+        if price is not None:
+            return price
+    return None
+
+
+def load_cached_prices():
+    """The last good price list from disk, or {} - any failure reads as absent."""
+    try:
+        with open(price_cache_path()) as handle:
+            return extract_mistral_prices(json.load(handle))
+    except (OSError, ValueError):
+        return {}
+
+
+def store_cached_prices(prices):
+    """Atomically persist the normalized price list; failures are non-fatal."""
+    try:
+        path = price_cache_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as handle:
+            json.dump({"mistral": {"models": {key: {"cost": value} for key, value in prices.items()}}}, handle)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+async def resolve_prices():
+    """(prices, source) for a catalog probe: live fetch, else disk cache, else empty."""
+    try:
+        import httpx2
+        from vibe.utils.http import VibeAsyncHTTPClient, build_ssl_context
+
+        client = VibeAsyncHTTPClient(timeout=httpx2.Timeout(PRICES_TIMEOUT_S), verify=build_ssl_context())
+        try:
+            response = await bounded(client.get(PRICES_URL), PRICES_TIMEOUT_S)
+            response.raise_for_status()
+            prices = extract_mistral_prices(response.json())
+        finally:
+            await client.aclose()
+    except Exception:  # noqa: BLE001 - fail-open: the disk cache, then no prices
+        prices = {}
+    if prices:
+        store_cached_prices(prices)
+        return prices, "remote"
+    cached = load_cached_prices()
+    return (cached, "cache") if cached else ({}, "none")
+
 
 def _finite_number(value):
     """True for a plain int/float that is finite (bools never count)."""
@@ -346,11 +477,17 @@ async def main():
         )
     )
     if request["type"] == "probe":
+        # Live prices ride the catalog probe: fetched fresh every time (the
+        # 30-minute catalog tick and startup both probe), with the disk cache
+        # as last-good. A model with no known price ships without a `price`
+        # field - the plugin renders that honestly instead of inventing one.
+        prices, prices_source = await resolve_prices()
         emit(
             {
                 "type": "catalog",
                 "version": release,
                 "source": source,
+                "prices_source": prices_source,
                 "models": [
                     {
                         "id": alias,
@@ -361,6 +498,7 @@ async def main():
                         "efforts": model.thinking_levels or [],
                         "hidden": shadowed and alias == legacy.alias,
                         "authenticated": bool(resolve_api_key(config.get_provider_for_model(model).api_key_env_var)),
+                        **({"price": price} if (price := match_model_price(alias, catalog, prices)) else {}),
                     }
                     for alias, model in models.items()
                 ],
