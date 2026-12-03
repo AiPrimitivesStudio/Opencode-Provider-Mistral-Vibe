@@ -30,15 +30,15 @@ All configuration lives in OpenCode's config file (`opencode.json` or `opencode.
 
 Every option is optional; this is the complete list:
 
-| Option        | Default          | What it does                                                                                                       |
-| ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `python`      | discovery        | An explicit interpreter path for the bridge, used as-is                                                            |
-| `vibePath`    | discovery        | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`)                                               |
-| `prewarm`     | `true`           | Keep one idle bridge with Vibe already imported (~0.6 s faster per request); `false` starts cold for every request |
-| `uv`          | `uv` on PATH     | The `uv` binary used to create the managed runtime's venv                                                          |
-| `basePython`  | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present)                                          |
-| `autoInstall` | `true`           | Install the pinned runtime automatically when nothing compatible exists                                            |
-| `updateCheck` | `true`           | Check npm for plugin updates and notify when a newer version exists                                                |
+| Option        | Default          | What it does                                                                                                                                                                                                         |
+| ------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `python`      | discovery        | An explicit interpreter path for the bridge, used as-is                                                                                                                                                              |
+| `vibePath`    | discovery        | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`)                                                                                                                                                 |
+| `prewarm`     | `true`           | Keep one idle bridge with Vibe already imported (~0.6 s faster per request); `false` starts cold for every request                                                                                                   |
+| `uv`          | `uv` on PATH     | The `uv` binary used to create the managed runtime's venv                                                                                                                                                            |
+| `basePython`  | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present)                                                                                                                                            |
+| `autoInstall` | `true`           | Install the pinned runtime automatically when nothing compatible exists                                                                                                                                              |
+| `updateCheck` | `true`           | Check npm for plugin updates and notify when a newer version exists                                                                                                                                                  |
 | `accounts`    | single default   | Vibe accounts: `[{ "name": "...", "main": true }]` - one provider per account, plus the derived auto provider from two accounts on (see [Multiple accounts](#multiple-accounts) and [Auto provider](#auto-provider)) |
 
 `Personal` (the `main` account) uses the original `~/.vibe` login; `Work` gets its own credential store and appears as its own provider. Without `accounts`, the plugin is the single-account setup against the original store. Runtime resolution, the bootstrap, the auto-install boundary and process behavior: the sections below. Naming, the onboarding flow and the per-account rules: [Multiple accounts](#multiple-accounts).
@@ -103,6 +103,8 @@ On Windows a bare `vibe --setup` ALWAYS fails (the OIDC browser-login bug, mistr
 When something fails, `/opencode-mistral-vibe:report` collects the plugin version, platform, per-account connection statuses and the diagnostics-log pointers, and the agent drafts the GitHub issue with you and posts it only after your approval - see [Troubleshooting](#troubleshooting).
 
 For an overview of every command in one place, `/opencode-mistral-vibe:help` prints the full command list with a one-line description each, the options summary with its defaults, and the documentation links.
+
+Four commands give the setup its visibility, and they are steer-only: `/opencode-mistral-vibe:status` prints the in-memory snapshot - per-account connection state, authenticated model counts, remaining budget with its resets-in time, 429 cooldowns, where each catalog came from, and the resolved runtime line - assembled entirely from state the plugin already holds, with zero fetches; `/opencode-mistral-vibe:models` lists each account's models with their authenticated state and the API_PRICES costs (input, output, cache read and write per 1M tokens), and a model with no price entry says so honestly - a blank cost never means free; `/opencode-mistral-vibe:refresh` re-fetches catalogs and budgets on demand by reusing the same functions the 30-minute and 5-minute intervals run, and states its skip reason when no auto provider exists (below two accounts); and `/opencode-mistral-vibe:doctor` runs the five probes - the runtime gate against the pinned version, each credential store's existence and parseability (never its content), the keyring backend import, a zero-spend bridge probe per account, and the diagnostics log's stat only - reporting every probe with its real cause, never a mask.
 
 ## Multiple accounts
 

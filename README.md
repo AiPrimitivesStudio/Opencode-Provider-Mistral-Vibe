@@ -37,6 +37,8 @@ It opens a browser to sign in to Mistral and stores the credential once in `~/.v
 
 Run `/opencode-mistral-vibe:help` any time to see every command the plugin offers with a short description of each, together with a compact summary of the options and links to the docs.
 
+For a quick look at how things stand, `/opencode-mistral-vibe:status` shows every account's connection, budget and runtime health at a glance, `/opencode-mistral-vibe:models` lists each account's models with their costs, `/opencode-mistral-vibe:refresh` re-fetches the catalogs and budgets on demand, and `/opencode-mistral-vibe:doctor` diagnoses the setup and names every problem's real cause.
+
 ### Adding another account
 
 A second Vibe plan? Each configured account becomes its own provider. Adding one is a one-line `accounts` entry in the plugin options. Run `/opencode-mistral-vibe:login Work` inside OpenCode and sign in when the browser opens - details in the [docs](docs/reference.md#multiple-accounts). From two configured accounts on, a `mistral-vibe-auto` provider also appears and picks the account per request (remaining budget + rate-limit awareness) - [the details](docs/reference.md#auto-provider).
