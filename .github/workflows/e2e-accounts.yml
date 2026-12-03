@@ -18,6 +18,14 @@ name: 02 - E2E Accounts (optional)
 # documented install command (README quick start) against the dispatched ref,
 # through opencode's own installer, isolated via the four XDG vars.
 #
+# CI-ONLY VALIDATIONS: the two install-route validations (the npm-tarball
+# route + the github-repo route) are GitHub-runner-only steps. They write
+# configs by design (in isolated $RUNNER_TEMP scratch) and must NEVER be run
+# on a developer machine against a real opencode config. Local plugin testing
+# uses the isolated XDG recipe (all four XDG vars pointed at scratch dirs) or
+# the staged-workspace harness (test/isolated.mjs), never raw
+# `opencode plugin add`; see the private monorepo AGENTS.md rule.
+#
 # SECURITY INVARIANTS (the "never write username or keys" guarantee):
 # - The two secrets hold the raw file_keyring JSON contents. GitHub Actions
 #   automatically masks registered secret values in ALL log output, so the
@@ -46,6 +54,11 @@ on:
         description: "The ref (branch/SHA/tag) to test - must already have green CI"
         required: false
         default: ""
+      validate-installs:
+        description: "Run the install-route validations (npm tarball + github repo install)"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -146,6 +159,42 @@ jobs:
         working-directory: package
         run: node --import ./test/loader.mjs --experimental-transform-types --test test/e2e.isolated.test.mjs
 
+      # CI-ONLY: bare npm CANNOT install this repo from github (npm drops the
+      # ::path: subdir during resolution), but it CAN install the packed
+      # tarball - this step proves the ARTIFACT npm would publish installs.
+      # Everything stays in $RUNNER_TEMP scratch with an isolated npm cache -
+      # hermetic, no real config touched. This step and the github-route step
+      # below are CI-only validations: they must never be run on a dev machine
+      # against a real opencode config (the local equivalent is the isolated
+      # XDG recipe, documented in the header and the private AGENTS.md rule).
+      - name: Validate the npm pack route (the tarball installs)
+        if: inputs.validate-installs
+        run: |
+          cd "$GITHUB_WORKSPACE/package"
+          npm pack --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/packed-name.txt"
+          INSTALL_TEST="$RUNNER_TEMP/npm-pack-route"
+          mkdir -p "$INSTALL_TEST/node_modules"
+          export npm_config_cache="$RUNNER_TEMP/npm-cache"
+          npm install --prefix "$INSTALL_TEST" --no-audit --no-fund "$RUNNER_TEMP/$(cat "$RUNNER_TEMP/packed-name.txt")"
+          installed_json="$INSTALL_TEST/node_modules/@aiprimitivesstudio/opencode-mistral-vibe/package.json"
+          if [ ! -f "$installed_json" ]; then
+            echo "the installed package.json was not found under the npm-pack prefix: $installed_json" >&2
+            exit 1
+          fi
+          expected="$(node -p "require('$GITHUB_WORKSPACE/package/package.json').version")"
+          installed="$(node -p "require(process.argv[1]).version" "$installed_json")"
+          if [ "$installed" != "$expected" ]; then
+            echo "installed version $installed does not match the checkout version $expected" >&2
+            exit 1
+          fi
+          for f in src/index.ts src/bridge.py src/vibe_file_keyring.py; do
+            if [ ! -f "$INSTALL_TEST/node_modules/@aiprimitivesstudio/opencode-mistral-vibe/$f" ]; then
+              echo "the installed package is missing $f" >&2
+              exit 1
+            fi
+          done
+          echo "npm pack route OK: $(cat "$RUNNER_TEMP/packed-name.txt") (installed version: $installed)"
+
       # Always runs (not only-on-failure, so the diagnose step below still
       # sees any suite failure). Design facts baked in: the spec MUST carry
       # ::path:package - the repo root has no package.json, so a bare
@@ -158,6 +207,7 @@ jobs:
       # the isolation makes the step deterministic and mirrors the local-test
       # recipe); no secrets involved - this repo and ref are public.
       - name: Validate the github install route (the documented quick-start command)
+        if: inputs.validate-installs
         run: |
           REF="${{ inputs.ref || github.ref }}"
           REF="${REF#refs/heads/}"
