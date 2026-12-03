@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { homedir } from "node:os"
@@ -177,6 +177,34 @@ function run(command: string, args: string[], what: string): Promise<void> {
   })
 }
 
+/**
+ * The venv tools bake the ABSOLUTE install-time interpreter path into the text
+ * scripts they generate (POSIX console-script shebangs). The atomic tmp->dir
+ * rename would leave those pointing into the deleted temp dir - on Linux the
+ * runtime's own `vibe` then fails with "required file not found". Every text
+ * script in the bin dir that references the temp path is rewritten to the
+ * final location; symlinks (bin/python) and non-script binaries are skipped.
+ */
+async function relocateConsoleScripts(previous: string, dir: string): Promise<void> {
+  let entries: string[]
+  try {
+    entries = readdirSync(join(dir, binDir))
+  } catch {
+    return // no bin dir: nothing to relocate
+  }
+  for (const entry of entries) {
+    const file = join(dir, binDir, entry)
+    try {
+      if (!lstatSync(file).isFile()) continue // symlinks (bin/python) keep working as-is
+      const content = readFileSync(file, "utf8")
+      if (!content.startsWith("#!") || !content.includes(previous)) continue
+      await writeFile(file, content.split(previous).join(dir), "utf8")
+    } catch {
+      continue // unreadable or binary: nothing a relocation could fix
+    }
+  }
+}
+
 const uvCommand = () => settings.config.uv ?? "uv"
 const basePython = () => settings.config.basePython ?? (process.platform === "win32" ? "py" : "python3")
 
@@ -244,6 +272,7 @@ export async function installRuntime(dir: string): Promise<"installed" | "waited
     )
     await rm(dir, { recursive: true, force: true })
     await rename(tmp, dir)
+    await relocateConsoleScripts(tmp, dir)
     return "installed"
   } catch (error) {
     await rm(tmp, { recursive: true, force: true })
