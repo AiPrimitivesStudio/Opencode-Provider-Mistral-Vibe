@@ -151,6 +151,21 @@ test("installRuntime: installs via the seam, writes marker + interpreter, repeat
   }
 })
 
+test("installRuntime: console scripts are relocated to the final dir (Linux/WSL shebang fix)", async () => {
+  const root = base()
+  const dir = join(root, REQUIRED_VIBE_VERSION)
+  configure({ installer: fixture("runtime-installer.mjs") })
+  try {
+    await installRuntime(dir)
+    const script = readFileSync(join(dir, bin, process.platform === "win32" ? "vibe.exe" : "vibe"), "utf8")
+    assert.ok(!script.includes(".tmp-"), "the temp install dir must not survive inside console scripts")
+    assert.ok(script.includes(join(dir, bin, exe)), "the console script must point at the final interpreter")
+  } finally {
+    configure({ installer: undefined })
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("installRuntime: a failing installer surfaces stderr and cleans the temp dir", async () => {
   const root = base()
   const dir = join(root, REQUIRED_VIBE_VERSION)
