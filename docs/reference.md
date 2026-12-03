@@ -92,13 +92,18 @@ plugin then fails loudly instead of silently using an incompatible runtime.
 
 ### Manual login
 
-For those who prefer the terminal, macOS/Linux users can log in by running the plugin-managed vibe binary directly, exactly as the connection status names it:
+The one login path that works on every platform is the plugin's command: `/opencode-mistral-vibe:login <account>` inside OpenCode. It launches the runtime-local `vibe --setup` with the file-keyring environment injected (the fix the plugin ships), waits for the login to land in the account's store, and confirms in the session.
+
+For those who prefer the terminal, the same setup can be run by hand - but only with that environment, because a bare `vibe --setup` never writes the store the plugin reads: on Windows it always fails (WinError 1783, mistral-vibe#841), on macOS the token lands in the Keychain which the plugin cannot read (it forces the file backend in every bridge process), and on Linux/WSL there is no OS keyring at all, so the save fails. The honest manual command is:
 
 ```sh
+VIBE_CLI_OIDC_ENABLED=1 \
+PYTHON_KEYRING_BACKEND=vibe_file_keyring.FileKeyring \
+PYTHONPATH=<the live plugin's src dir, e.g. ~/.config/opencode/plugins/mistral-vibe/src> \
 ~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
 ```
 
-On Windows a bare `vibe --setup` ALWAYS fails (the OIDC browser-login bug, mistral-vibe#841 - Windows Credential Manager rejects the token blob) - use the plugin's command `/opencode-mistral-vibe:login <account>` instead on every platform; it launches the setup with the fix the plugin ships and confirms in the session.
+For a named account add `VIBE_FILE_KEYRING_PATH=~/.vibe/file_keyring.<slug>.json` so the login lands in that account's own store. On WSL the browser does not have to run inside WSL: open the printed authorization URL in any browser (for example on the Windows host) - the `127.0.0.1:8766` callback is relayed into WSL by WSL's own localhost forwarding (`wslrelay.exe`). The setup needs an interactive terminal.
 
 When something fails, `/opencode-mistral-vibe:report` collects the plugin version, platform, per-account connection statuses and the diagnostics-log pointers, and the agent drafts the GitHub issue with you and posts it only after your approval - see [Troubleshooting](#troubleshooting).
 
@@ -196,9 +201,7 @@ OidcError: OIDC credential resolution failed; explicitly re-login
 (network check to api.mistral.ai:443 failed: gaierror [Errno 11001] getaddrinfo failed)
 ```
 
-means the machine is offline; "network reachable" in the same message means
-the login store needs attention. Re-login always runs through the runtime
-actually serving requests (the no-credential message names the exact binary).
+means the machine is offline; "network reachable" in the same message means the login store needs attention. Re-login always goes through the plugin's command `/opencode-mistral-vibe:login <account>`, which launches the runtime actually serving requests with the file-keyring environment selected.
 
 ### Rate limits (429)
 

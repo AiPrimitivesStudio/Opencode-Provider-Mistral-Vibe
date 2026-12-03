@@ -25,7 +25,9 @@ Then, inside OpenCode:
 
 ### Option 1: Already using the vibe CLI
 
-You are logged in, so you are nearly done: `/connect` -> **Mistral Vibe** -> **Use Vibe login** -> pick a model in `/models`. Credentials are read at request time, so models work immediately - no reconnect needed. (The connection badge may still read not-logged-in until the next refresh; reconnecting once simply clears it sooner.)
+You are almost done if this machine already holds a Vibe plan login in `~/.vibe/file_keyring.json` - the file this plugin's login creates (or a manual login with the file-keyring environment, see [Manual login](docs/reference.md#manual-login)). Then `/connect` -> **Mistral Vibe** -> **Use Vibe login** -> pick a model in `/models`: credentials are read at request time, so models work immediately - no reconnect needed. (The connection badge may still read not-logged-in until the next refresh; reconnecting once simply clears it sooner.)
+
+A vibe CLI that already works is not by itself evidence of that file: the plugin reads exactly one credential - the Vibe OIDC login in the shared file keyring. A CLI running on an API key, or an OIDC login stored in the OS keyring (macOS Keychain), does not carry over; use the one browser login in Option 2 instead.
 
 ### Option 2: Starting fresh with Vibe
 
@@ -76,7 +78,7 @@ One plugin, several Vibe accounts: list them under `accounts` and each becomes i
 
 ## Windows: the OIDC browser-login fix
 
-On Windows, the stock Vibe OIDC browser login cannot store its credential: Windows Credential Manager rejects the OIDC token blob (WinError 1783, [mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)), so a bare `vibe --setup` always fails there. **This plugin ships the fix** - a file-based keyring backend that is part of the package itself (nothing to install by hand) - and every login it performs launches the browser setup with that backend selected: the first login (`/opencode-mistral-vibe:login <account>`) and every added account alike. If you already have a working `~/.vibe` login, nothing changes for you.
+On Windows, the stock Vibe OIDC browser login cannot store its credential: Windows Credential Manager rejects the OIDC token blob (WinError 1783, [mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)), so a bare `vibe --setup` always fails there. **This plugin ships the fix** - a file-based keyring backend that is part of the package itself (nothing to install by hand) - and every login it performs launches the browser setup with that backend selected: the first login (`/opencode-mistral-vibe:login <account>`) and every added account alike. A login that already lives in `~/.vibe/file_keyring.json` (created by this plugin, or by the file-keyring manual login in the [docs](docs/reference.md#manual-login)) is exactly what the plugin reads, so it keeps working as is; a `~/.vibe` login stored any other way (an API key, or an OIDC token in the OS keyring) is a different credential and does not carry over - sign in once with `/opencode-mistral-vibe:login`.
 
 ## Update notifications
 
