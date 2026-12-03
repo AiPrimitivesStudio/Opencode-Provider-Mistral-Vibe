@@ -38,14 +38,7 @@ name: 02 - E2E Accounts (optional)
 #   runner only.
 # - No step ever echoes the secrets; the guard step checks emptiness only.
 #
-# CREDENTIAL FRESHNESS (why a dispatch can fail with "Platform credential is
-# reauthentication_required"): the secrets are SNAPSHOTS of the local OIDC
-# stores, and Mistral's refresh tokens rotate on every use - each local
-# refresh invalidates the snapshot. Re-sync the secrets from your local
-# stores right before dispatching, then dispatch immediately (the run
-# finishes well within the access token's lifetime, so the runner never
-# needs to refresh - a refresh ON THE RUNNER would rotate the token away
-# from the local machine and invalidate the local login).
+# CI ROTATION CONTRACT (self-contained e2e): the two secrets hold CI-DEDICATED logins - independent OIDC refresh chains created ONCE by a browser login and pushed with the private monorepo's scripts/e2e-flow.py setup; they are NEVER the maintainer's local stores, because Mistral rotates the refresh token on every use and the runner consumes that rotation on every run (a shared local login would be invalidated from under its owner). The final step of every run ("Close the CI token-rotation loop") pushes the refreshed stores back to the secrets so the next run starts fresh. E2E_SECRETS_TOKEN is a PAT with Actions-secrets write on this repo (write-only: secret values can never be read back through the API). If that final step cannot run, the refreshed CI chains die with the ephemeral runner and the next run fails with the real error "Platform credential is reauthentication_required" (the diagnostic step surfaces it); the recovery is re-setup: fresh CI-dedicated logins + scripts/e2e-flow.py setup.
 
 on:
   workflow_dispatch:
@@ -132,9 +125,8 @@ jobs:
           fi
           echo "OPENCODE_TEST_CLI=$cli" >> "$GITHUB_ENV"
 
-      # Write the two credential stores from secrets. NEVER echoed; the
-      # secrets are the raw file_keyring JSON contents. The paths must match
-      # the plugin's account-store derivation exactly:
+      # Write the two credential stores from secrets. NEVER echoed; the secrets are the raw file_keyring JSON contents. These are the CI-DEDICATED login chains pushed by the private monorepo's scripts/e2e-flow.py setup - NOT the maintainer's local logins: the runner consumes the refresh rotation on every run, and this workflow's final step returns the refreshed stores to the secrets.
+      # The paths must match the plugin's account-store derivation exactly:
       #   main:   ~/.vibe/file_keyring.json
       #   named:  ~/.vibe/file_keyring.work.json (for accounts: [{name:"..."},{name:"Work"}])
       - name: Write the two credential stores (never printed)
@@ -254,3 +246,29 @@ jobs:
         run: node --import ./test/loader.mjs --experimental-transform-types --test test/bridge.diagnose.test.mjs
 
       # The runner is ephemeral; the stores are never uploaded as artifacts.
+
+      # ALWAYS RUNS (if: always()), not only on success: Mistral rotates the refresh token on every use, so any run - including a FAILED one - can consume a rotation mid-run, and after that the refreshed CI chains exist only on this ephemeral runner. This step returns the refreshed stores to the repo secrets so the NEXT run starts fresh; if it cannot run, the chains die with the runner and the recovery is re-setup (fresh CI-dedicated logins + scripts/e2e-flow.py setup in the private monorepo). E2E_SECRETS_TOKEN is a PAT with Actions-secrets write on this repo; GitHub secret values are WRITE-ONLY (the API can write and list name + updated_at, never read a value back), so the token grants nothing beyond this relay. Only names and timestamps are printed below; no store or secret content is ever echoed (and Actions masks registered secret values in all log output anyway).
+      - name: Close the CI token-rotation loop (push the refreshed stores back to the secrets)
+        if: ${{ always() }}
+        env:
+          E2E_SECRETS_TOKEN: ${{ secrets.E2E_SECRETS_TOKEN }}
+        run: |
+          if [ -z "$E2E_SECRETS_TOKEN" ]; then
+            echo "WARNING: the E2E_SECRETS_TOKEN repository secret is empty - the refreshed CI stores cannot be pushed back to the secrets." >&2
+            echo "Consequence: the refreshed CI login chains die with this runner; the NEXT e2e run will fail with reauthentication_required until re-setup." >&2
+            echo "Recovery: fresh CI-dedicated browser logins + scripts/e2e-flow.py setup (private monorepo), and add E2E_SECRETS_TOKEN (a PAT with secrets write on this repo)." >&2
+            exit 0
+          fi
+          export GH_TOKEN="$E2E_SECRETS_TOKEN"
+          if [ -f "$HOME/.vibe/file_keyring.json" ]; then
+            gh secret set VIBE_KEYRING_MAIN < "$HOME/.vibe/file_keyring.json"
+          else
+            echo "WARNING: $HOME/.vibe/file_keyring.json does not exist - this run aborted before staging the stores; nothing to push back for VIBE_KEYRING_MAIN." >&2
+          fi
+          if [ -f "$HOME/.vibe/file_keyring.work.json" ]; then
+            gh secret set VIBE_KEYRING_WORK < "$HOME/.vibe/file_keyring.work.json"
+          else
+            echo "WARNING: $HOME/.vibe/file_keyring.work.json does not exist - this run aborted before staging the stores; nothing to push back for VIBE_KEYRING_WORK." >&2
+          fi
+          echo "Loop-closure check (secret names + updated_at only; values are write-only and never readable):"
+          gh secret list --json name,updatedAt --jq '.[] | select(.name == "VIBE_KEYRING_MAIN" or .name == "VIBE_KEYRING_WORK") | "\(.name)  updated_at \(.updatedAt)"'
