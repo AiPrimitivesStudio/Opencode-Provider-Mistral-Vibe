@@ -67,7 +67,12 @@ flowchart LR
     calls -->|"HTTPS with Vibe's own client identity"| mistral
 ```
 
-OpenCode keeps ownership of everything you already use: sessions, history, prompts, skills, tools, approvals and the agent loop. Vibe never manages any of it - it contributes exactly two things: the OIDC credential, and the completion adapter that sends each model call with Vibe's own client identity (so Mistral bills your plan, not a raw API budget). The only thing that leaves the machine is that one HTTPS call.
+- **OpenCode keeps owning** everything you already use: sessions, history, prompts, skills, tools, approvals, the agent loop.
+- **The plugin adds exactly two things:**
+  - the OIDC credential, obtained with the login command;
+  - the plan-billed calls: each request goes out through Vibe's own completion adapter, so Mistral bills your plan, not a raw API budget.
+
+The only thing that leaves the machine is that one HTTPS call.
 
 ## Configuration
 
@@ -75,21 +80,31 @@ All configuration lives in your OpenCode config file (`opencode.json` or `openco
 
 ## Multiple accounts
 
-One plugin, several Vibe accounts: list them under `accounts` and each becomes its own provider - its own model catalog, its own connection status in `/connect`, billed to its own plan. Onboard a new one with `/opencode-mistral-vibe:accounts add <account>`; the guided sign-in launches with it, and the `main` account keeps the original `~/.vibe` login (your current login is never touched). From two accounts on, a derived `mistral-vibe-auto` provider also appears: it lists every account's models once and picks the account per request by remaining budget and rate-limit headroom - [the details](docs/reference.md#auto-provider). Store naming, the onboarding flow and the per-account rules: [docs/reference.md](docs/reference.md#multiple-accounts).
+One plugin, several Vibe accounts:
+
+- Each account listed under `accounts` becomes its own provider: its own model catalog, its own connection status in `/connect`, billed to its own plan.
+- Onboard, remove, rename or sign in again with `/opencode-mistral-vibe:accounts add|remove|rename|login` - adding launches the guided sign-in.
+- The `main` account keeps the original `~/.vibe` login; your current login is never touched.
+- From two accounts on, a derived `mistral-vibe-auto` provider also appears: every account's models listed once, the account picked per request by remaining budget and rate-limit headroom ([details](docs/reference.md#auto-provider)).
+
+Store naming, the onboarding flow and the per-account rules: [docs/reference.md](docs/reference.md#multiple-accounts).
 
 ## Windows: the OIDC browser-login fix
 
-On Windows, the stock Vibe OIDC browser login cannot store its credential: Windows Credential Manager rejects the OIDC token blob (WinError 1783, [mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)), so a bare `vibe --setup` always fails there. **This plugin ships the fix** - a file-based keyring backend that is part of the package itself (nothing to install by hand) - and every login it performs launches the browser setup with that backend selected: the first login (`/opencode-mistral-vibe:accounts login <account>`) and every added account alike. A login that already lives in `~/.vibe/file_keyring.json` (created by this plugin, or by the file-keyring manual login in the [docs](docs/reference.md#manual-login)) is exactly what the plugin reads, so it keeps working as is; a `~/.vibe` login stored any other way (an API key, or an OIDC token in the OS keyring) is a different credential and does not carry over - sign in once with `/opencode-mistral-vibe:accounts login <account>`.
+- On Windows the stock Vibe OIDC browser login cannot store its credential: Credential Manager rejects the token blob ([mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)).
+- This plugin ships the fix, and `/opencode-mistral-vibe:accounts login <account>` is the working login path on Windows.
+- A login stored any other way (an API key, or an OIDC token in the OS keyring) does not carry over - sign in once; the [docs](docs/reference.md#manual-login) cover why, and the file-keyring manual login alternative.
 
 ## Update notifications
 
-When a newer version of the plugin is available, the plugin tells you - at most once every 30 days per client you use (CLI, desktop app or website). The toast shows the new version and the upgrade command; the desktop app adds an Upgrade button. Set `updateCheck: false` to silence all of it. On demand, the `/opencode-mistral-vibe:version` command shows the installed version, the latest on npm and the upgrade command.
+- A newer plugin version surfaces as a toast at most once every 30 days per client, showing the new version and the upgrade command.
+- `updateCheck: false` silences it; `/opencode-mistral-vibe:version` shows the installed and latest versions on demand.
 
 ## When something fails
 
-Errors are never masked: you see the actual HTTP status, quota or auth error, and when OIDC credential resolution fails the plugin also reports what it observed on the network. Error examples, rate limits (429) and the bridge diagnostics log: see [docs/reference.md](docs/reference.md#troubleshooting). For a bug report without the copy-paste legwork, run `/opencode-mistral-vibe:report`: it collects the plugin version, platform, per-account connection statuses and the diagnostics-log pointers, and the agent drafts the GitHub issue with you and posts it only after your approval.
-
-The plugin collects nothing - the report command assembles the diagnostics in your session, for the local agent, and nothing leaves your machine; the only data that ever goes anywhere is the issue you approve, posted by your own agent.
+- Errors are never masked: you see the real HTTP status, quota or auth cause. Error examples, rate limits (429) and the diagnostics log: [docs/reference.md](docs/reference.md#troubleshooting).
+- For a bug report without the copy-paste legwork, `/opencode-mistral-vibe:report` hands the plugin's diagnostics to the local agent, which drafts the GitHub issue and posts it only after your approval.
+- The plugin collects nothing: the diagnostics are assembled in your session, and nothing leaves your machine except the issue you approve.
 
 ## Documentation
 
