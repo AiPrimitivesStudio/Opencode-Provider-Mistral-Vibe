@@ -239,9 +239,9 @@ export function ensureRuntime(): Promise<{ python: string; installed: boolean }>
   return inflightRuntime
 }
 
-/** The plugin's login command for an account: the primary action in every needs_auth message. */
+/** The plugin's accounts login form for an account: the primary action in every needs_auth message. */
 export function vibeLoginHint(account: Account): string {
-  return `/opencode-mistral-vibe:login ${account.name}`
+  return `/opencode-mistral-vibe:accounts login ${account.name}`
 }
 
 export async function run(request: object, emit: (event: Event) => void, signal: AbortSignal, account?: Account) {

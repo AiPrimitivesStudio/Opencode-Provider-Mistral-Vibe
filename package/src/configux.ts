@@ -12,22 +12,23 @@ import { originalStorePath } from "./accounts.js"
 
 export type { AccountDraft } from "./config.js"
 
-/** The accounts argument, parsed: the three D1 verbs or the usage request. */
+/** The accounts argument, parsed: one of the four verbs or the usage request. */
 export type ParsedAccountsArg =
   | { verb: "add"; name: string }
   | { verb: "remove"; name: string; deleteCredentials: boolean }
   | { verb: "rename"; oldName: string; newName: string }
+  | { verb: "login"; name: string }
   | { verb: "usage" }
 
 /**
  * Parse the accounts command's argument (the text after the command name):
  * trim, the verb token, the --delete-credentials flag for remove, the two
- * names for rename (exactly two, else usage). Bare or unknown input asks for
- * usage - the wiring steers the usage message listing all three verbs plus
- * the configured accounts (the login-command pattern, index.ts lines
- * 403-414). accounts is the configured view, passed for call-site symmetry
- * with that pattern; parsing stays purely syntactic - the semantic
- * validation lives in validateNewAccountName/validateRename.
+ * names for rename and the one name for login (exactly that, else usage).
+ * Bare or unknown input asks for usage - the wiring steers the usage message
+ * listing all four verbs plus the configured accounts (the command's own
+ * name-or-id matching pattern). accounts is the configured view, passed for
+ * call-site symmetry with that pattern; parsing stays purely syntactic - the
+ * semantic validation lives in validateNewAccountName/validateRename.
  */
 export function parseAccountsArg(
   text: string,
@@ -51,6 +52,12 @@ export function parseAccountsArg(
     if (rest.length !== 2) return { verb: "usage" }
     return { verb: "rename", oldName: rest[0], newName: rest[1] }
   }
+  if (verb === "login") {
+    // The whole tail is the account name (the former login command's
+    // semantics): multi-word names ("Mistral Vibe") are one name.
+    if (rest.length === 0) return { verb: "usage" }
+    return { verb: "login", name: rest.join(" ") }
+  }
   return { verb: "usage" }
 }
 
@@ -62,19 +69,21 @@ const RELOAD_RESTART =
  * Build the ONE add instruction (D3 (1)): the exact JSON fragment to append
  * to the accounts array of the plugin options, the surgical
  * comment-preserving edit instruction, the pinned reload/restart wording and
- * the login chain. An ALREADY configured name (matched case-insensitively,
- * the index.ts lines 408-410 pattern) is the D3 (2) idempotent path: no edit
- * instruction - the steer says the account is already configured and points
- * at the guided login.
+ * the launch-now chain: the guided login launches with the add, and once
+ * OpenCode reloads the config the account appears in /connect already logged
+ * in. An ALREADY configured name (matched case-insensitively, the command's
+ * name-or-id pattern) is the D3 (2) idempotent path: no edit instruction -
+ * the steer says the account is already configured and points at the login
+ * verb.
  */
 export function buildAddInstruction(draft: AccountDraft, existingNames: readonly string[]): string {
   if (existingNames.some((name) => name.toLowerCase() === draft.name.toLowerCase()))
-    return `The account "${draft.name}" is already configured (names match case-insensitively) - there is nothing to add. Run /opencode-mistral-vibe:login ${draft.name} to enter the guided login for it.`
+    return `The account "${draft.name}" is already configured (names match case-insensitively) - there is nothing to add. Run /opencode-mistral-vibe:accounts login ${draft.name} to enter the guided login for it.`
   return [
     `To add the Vibe account "${draft.name}", edit the OpenCode config file surgically: add \`{ "name": "${draft.name}" }\` to the \`accounts\` array of the opencode-mistral-vibe plugin options - create the \`accounts\` array if the plugin options block has none, append to it otherwise, and preserve every comment (the file is JSONC; change nothing else).`,
     `Currently configured accounts: ${existingNames.length > 0 ? existingNames.join(", ") : "none"}.`,
     RELOAD_RESTART,
-    `After the reload, run /opencode-mistral-vibe:login ${draft.name} to enter the guided login for the new account.`,
+    `The guided login for "${draft.name}" is launching now: once OpenCode reloads the config, the account appears in /connect already logged in.`,
   ].join("\n\n")
 }
 
@@ -140,10 +149,10 @@ export function buildRenameInstruction(
 
 /**
  * Validate a rename: the old name resolves case-insensitively (or by
- * provider id, the login-command matching at index.ts lines 408-410), the
- * new name passes validateNewAccountName against the OTHER accounts, and the
- * main-account exception surfaces as the draft's credentials === undefined
- * (the original store follows the main account regardless of name).
+ * provider id, the command's name-or-id matching), the new name passes
+ * validateNewAccountName against the OTHER accounts, and the main-account
+ * exception surfaces as the draft's credentials === undefined (the original
+ * store follows the main account regardless of name).
  */
 export function validateRename(
   oldName: string,

@@ -92,7 +92,7 @@ plugin then fails loudly instead of silently using an incompatible runtime.
 
 ### Manual login
 
-The one login path that works on every platform is the plugin's command: `/opencode-mistral-vibe:login <account>` inside OpenCode. It launches the runtime-local `vibe --setup` with the file-keyring environment injected (the fix the plugin ships), waits for the login to land in the account's store, and confirms in the session.
+The one login path that works on every platform is the plugin's accounts command in its login form: `/opencode-mistral-vibe:accounts login <account>` inside OpenCode. It launches the runtime-local `vibe --setup` with the file-keyring environment injected (the fix the plugin ships), waits for the login to land in the account's store, and confirms in the session.
 
 For those who prefer the terminal, the same setup can be run by hand - but only with that environment, because a bare `vibe --setup` never writes the store the plugin reads: on Windows it always fails (WinError 1783, mistral-vibe#841), on macOS the token lands in the Keychain which the plugin cannot read (it forces the file backend in every bridge process), and on Linux/WSL there is no OS keyring at all, so the save fails. The honest manual command is:
 
@@ -132,11 +132,12 @@ The `accounts` option turns one plugin into several independent Vibe providers -
 
 ### The accounts command
 
-`/opencode-mistral-vibe:accounts` is the no-hand-edit path through the rules above: the plugin validates the request and steers exactly one instruction message, and the agent performs the surgical, comment-preserving config edit under OpenCode's permission machinery - the plugin itself never writes config files. The three verbs:
+`/opencode-mistral-vibe:accounts` is the no-hand-edit path through the rules above: the plugin validates the request and steers exactly one instruction message, and the agent performs the surgical, comment-preserving config edit under OpenCode's permission machinery - the plugin itself never writes config files. The four verbs:
 
-- `add <name>` - the agent appends `{ "name": "<name>" }` to the `accounts` array (creating the array if the plugin options block has none). Once OpenCode reloads the config, the guided login follows: run `/opencode-mistral-vibe:login <name>` (see [The onboarding flow](#the-onboarding-flow)). An already-configured name (matched case-insensitively) adds nothing - the answer points straight at the login instead.
+- `add <name>` - the agent appends `{ "name": "<name>" }` to the `accounts` array (creating the array if the plugin options block has none), and the guided browser sign-in launches with the add: the account appears in `/connect` once OpenCode reloads the config, already logged in (see [The onboarding flow](#the-onboarding-flow)). An already-configured name (matched case-insensitively) adds nothing - the answer points at `login <name>` instead.
 - `remove <name> [--delete-credentials]` - the agent removes the config entry; the account's credential store is **kept** and its path is named in the instruction. With `--delete-credentials` the agent deletes that store file as well, but only after your explicit confirmation in the session (OpenCode's permission machinery is the backstop) - the plugin never deletes credential stores. The main account's store is the original `~/.vibe/file_keyring.json`, which the vibe CLI itself uses.
 - `rename <old> <new>` - for a named account, the agent edits the config entry AND renames the store file `~/.vibe/file_keyring.<old-slug>.json` to `~/.vibe/file_keyring.<new-slug>.json` (a plain file rename - nothing inside the file changes, so the login survives). For the main account it is a config edit only: the original store stays untouched whatever the account is called. The provider id changes with the name (`mistral-vibe-<slug>`), so reconnect the account in `/connect` after the reload.
+- `login <name>` - runs the guided sign-in for a configured account: the plugin launches the runtime-local `vibe --setup` with the file-keyring environment, waits for the login to land in the account's store (up to 10 minutes) and confirms in the session (see [The onboarding flow](#the-onboarding-flow)). A name that is not configured proposes creating the account instead: accept by running `add <name>` (it performs both), or do nothing - nothing has been changed.
 
 OpenCode watches its config files and reloads them on save (config.updated); if the new provider does not appear in /connect after the reload, restart the OpenCode server (opencode service restart) - rapid double reloads can leave plugins unloaded (anomalyco/opencode#60229).
 
@@ -157,9 +158,9 @@ original store is never in their flow.
 You never run `vibe --setup` by hand for a named account - the plugin owns the
 flow:
 
-1. `/opencode-mistral-vibe:login <account>` inside OpenCode (the account
-   name is matched case-insensitively; the command with no argument lists the
-   configured accounts).
+1. `/opencode-mistral-vibe:accounts login <account>` inside OpenCode (the account
+   name is matched case-insensitively; a bare `/opencode-mistral-vibe:accounts`
+   lists the configured accounts).
 2. The plugin launches the runtime-local `vibe --setup` with the file-keyring
    environment (`PYTHON_KEYRING_BACKEND` + the backend that ships with the
    plugin on `PYTHONPATH` - on Windows a bare setup in a terminal fails with
@@ -175,7 +176,7 @@ flow:
 For the main account the same command performs the original login (into the
 original store) with the same Windows keyring environment.
 
-The account itself is configured first: `/opencode-mistral-vibe:accounts add <name>` is the no-hand-edit entry (see [The accounts command](#the-accounts-command)), and the flow above is the login half of its chain once OpenCode has reloaded the config.
+The account itself is configured with `/opencode-mistral-vibe:accounts add <name>`, the no-hand-edit entry (see [The accounts command](#the-accounts-command)): the add steers the config edit and launches the flow above immediately - the account appears in `/connect` once OpenCode has reloaded the config, already logged in.
 
 ### Auto provider
 
@@ -199,8 +200,8 @@ None of this costs anything: budget and catalog requests are not completions, so
 
 A configured account whose credential file does not exist yet has no models
 to serve, so its provider stays out of `/connect` and the model list until
-its login lands. That is expected, not a bug - run the login command and it
-appears.
+its login lands. That is expected, not a bug - run
+`/opencode-mistral-vibe:accounts login <name>` and it appears.
 
 ## Troubleshooting
 
@@ -215,7 +216,7 @@ OidcError: OIDC credential resolution failed; explicitly re-login
 (network check to api.mistral.ai:443 failed: gaierror [Errno 11001] getaddrinfo failed)
 ```
 
-means the machine is offline; "network reachable" in the same message means the login store needs attention. Re-login always goes through the plugin's command `/opencode-mistral-vibe:login <account>`, which launches the runtime actually serving requests with the file-keyring environment selected.
+means the machine is offline; "network reachable" in the same message means the login store needs attention. Re-login always goes through the plugin's accounts command in its login form, `/opencode-mistral-vibe:accounts login <account>`, which launches the runtime actually serving requests with the file-keyring environment selected.
 
 ### Rate limits (429)
 
