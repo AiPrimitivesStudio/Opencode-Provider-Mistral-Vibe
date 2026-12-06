@@ -941,7 +941,6 @@ test("the report command registers beside version/login with the D1 name and des
       "opencode-mistral-vibe:status",
       "opencode-mistral-vibe:models",
       "opencode-mistral-vibe:refresh",
-      "opencode-mistral-vibe:doctor",
       "opencode-mistral-vibe:accounts",
     ])
     const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:report")
@@ -1064,8 +1063,8 @@ test("the registered commands and the help content stay in sync (both directions
     const helpText = ctx.calls.prompts[0].text
     const listed = [...helpText.matchAll(/^\/opencode-mistral-vibe:(\S+)/gm)].map((match) => match[1])
     const registered = ctx.calls.commands.map((definition) => definition.name.replace("opencode-mistral-vibe:", ""))
-    assert.equal(registered.length, 9, "nine commands are registered")
-    assert.equal(COMMAND_SUMMARY.length, 9, "COMMAND_SUMMARY lists exactly nine entries")
+    assert.equal(registered.length, 8, "eight commands are registered")
+    assert.equal(COMMAND_SUMMARY.length, 8, "COMMAND_SUMMARY lists exactly eight entries")
     assert.deepEqual(
       [...listed].sort(),
       [...registered].sort(),
@@ -1082,10 +1081,10 @@ test("the registered commands and the help content stay in sync (both directions
 
 // --- the visibility commands (plan-visibility-commands.md T3) ---
 
-const STATUS_DESCRIPTION = "Show per-account connection, budget, cooldowns, catalog sources and the runtime line"
+const STATUS_DESCRIPTION =
+  "Show per-account connection, budget, cooldowns, catalog sources, the runtime line and the zero-spend health probes"
 const MODELS_DESCRIPTION = "List each account's models with costs and authenticated state"
 const REFRESH_DESCRIPTION = "Refresh every account's catalog and budget now, then summarize"
-const DOCTOR_DESCRIPTION = "Run the subsystem health checks and report each with its real cause"
 const STATUS_FOOTER =
   "The derived auto provider (mistral-vibe-auto, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
 const MODELS_FOOTER =
@@ -1100,7 +1099,7 @@ const command = (ctx, name) => {
   return definition
 }
 
-test("the four visibility commands register beside the existing suite, bare-args in COMMAND_SUMMARY", async () => {
+test("the three visibility commands register beside the existing suite, bare-args in COMMAND_SUMMARY", async () => {
   const { COMMAND_SUMMARY } = await import("../src/help.ts")
   const ctx = mockContext({})
   const teardown = await plugin.setup(ctx)
@@ -1110,7 +1109,6 @@ test("the four visibility commands register beside the existing suite, bare-args
       ["opencode-mistral-vibe:status", STATUS_DESCRIPTION],
       ["opencode-mistral-vibe:models", MODELS_DESCRIPTION],
       ["opencode-mistral-vibe:refresh", REFRESH_DESCRIPTION],
-      ["opencode-mistral-vibe:doctor", DOCTOR_DESCRIPTION],
     ]) {
       assert.equal(descriptions.get(name), description, `the ${name} command registers with its plan description`)
       const short = name.replace("opencode-mistral-vibe:", "")
@@ -1126,6 +1124,7 @@ test("the four visibility commands register beside the existing suite, bare-args
 
 test("the status command steers exactly ONE message from the seeded in-memory state", async () => {
   const { _setStatusDeps } = await import("../src/status.ts")
+  const { LOG_POINTERS } = await import("../src/report.ts")
   const NOW = Date.parse("2026-12-03T15:00:00.000Z")
   const saved = {
     type: "catalog",
@@ -1138,7 +1137,8 @@ test("the status command steers exactly ONE message from the seeded in-memory st
   }
   // The wiring owns accounts/catalog/connection/auto/python/managed (explicit
   // deps win over the seam); the seam drives the auto-state and clock reads
-  // the wiring leaves on their production defaults.
+  // the wiring leaves on their production defaults, plus the health probes
+  // (all five, so the merged status command stays fully offline).
   _setStatusDeps({
     autoState: () => ({
       budget: { remaining: 12.5, fetchedAt: NOW - 60_000, resetAt: NOW + 3_900_000, currency: "EUR" },
@@ -1149,6 +1149,21 @@ test("the status command steers exactly ONE message from the seeded in-memory st
       rateLimitWindowStart: NOW - 60_000,
     }),
     now: () => NOW,
+    probeVersion: async () => "3.1.3",
+    store: async () => ({ state: "exists-readable" }),
+    backend: async () => ({ ok: true }),
+    bridge: async () => ({
+      catalog: {
+        type: "catalog",
+        version: "3.1.3",
+        source: "remote",
+        models: [
+          { id: "model-a", name: "A", context: 5, output: 5, images: false, efforts: [], authenticated: true },
+          { id: "model-b", name: "B", context: 5, output: 5, images: false, efforts: [], authenticated: false },
+        ],
+      },
+    }),
+    log: async () => ({ exists: true, size: 1234 }),
   })
   const ctx = mockContext({ saved })
   const teardown = await plugin.setup(ctx)
@@ -1165,7 +1180,7 @@ test("the status command steers exactly ONE message from the seeded in-memory st
     assert.equal(steered.delivery, "steer")
     assert.ok(
       steered.text.startsWith(
-        "opencode-mistral-vibe status: the snapshot below is the plugin's in-memory state - nothing was probed or fetched to build it.",
+        "opencode-mistral-vibe status: the snapshot sections below read only the plugin's in-memory state; the health sections run the zero-spend probes (never a completion) - nothing else was probed or fetched.",
       ),
     )
     assert.ok(
@@ -1190,6 +1205,31 @@ test("the status command steers exactly ONE message from the seeded in-memory st
     assert.ok(
       steered.text.includes(", pinned mistral-vibe 3.1.3, managed runtime: "),
       "the runtime line renders the pinned version",
+    )
+    assert.ok(
+      steered.text.includes("Version gate:\nmistral-vibe version: 3.1.3 (compatible with the pinned 3.1.x gate)"),
+      "the version-vs-pin health verdict renders under the runtime line",
+    )
+    assert.ok(
+      steered.text.includes(
+        `Mistral Vibe (mistral-vibe, main): store ${join(homedir(), ".vibe", "file_keyring.json")} exists-readable`,
+      ),
+      "the credential store's existence and parseability render (never the content)",
+    )
+    assert.ok(
+      steered.text.includes(`vibe_file_keyring under ${vibePython()}: loadable`),
+      "the keyring-backend import probe renders",
+    )
+    assert.ok(
+      steered.text.includes("Mistral Vibe (mistral-vibe): probe ok: catalog remote, 1/2 models authenticated"),
+      "the zero-spend bridge probe renders with the seamed catalog",
+    )
+    assert.ok(
+      steered.text.includes(
+        "Diagnostics log (stat only - the content is never read):\n" +
+          `${LOG_POINTERS.path}: present, 1234 bytes (cap 100000 bytes, rotations .1/.2/.3 with the oldest dropped)`,
+      ),
+      "the diagnostics log's stat renders with the cap note",
     )
     assert.ok(steered.text.endsWith(STATUS_FOOTER), "the auto-provider footer closes the message")
   } finally {
@@ -1418,76 +1458,6 @@ test("a failed budget refresh surfaces its real cause in the summary and the com
   }
 })
 
-test("the doctor command steers exactly ONE message from the seeded probes", async () => {
-  const { _setDoctorDeps } = await import("../src/doctor.ts")
-  const { LOG_POINTERS } = await import("../src/report.ts")
-  const catalog = {
-    type: "catalog",
-    version: "3.1.3",
-    source: "remote",
-    models: [
-      { id: "model-a", name: "A", context: 5, output: 5, images: false, efforts: [], authenticated: true },
-      { id: "model-b", name: "B", context: 5, output: 5, images: false, efforts: [], authenticated: false },
-    ],
-  }
-  _setDoctorDeps({
-    probeVersion: async () => "3.1.3",
-    store: async () => ({ state: "exists-readable" }),
-    backend: async () => ({ ok: true }),
-    bridge: async () => ({ catalog }),
-    log: async () => ({ exists: true, size: 1234 }),
-  })
-  const ctx = mockContext({})
-  const teardown = await plugin.setup(ctx)
-  try {
-    await command(ctx, "opencode-mistral-vibe:doctor").execute({
-      sessionID: "ses_test",
-      prompt: { text: "" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
-    const steered = ctx.calls.prompts[0]
-    assert.equal(steered.sessionID, "ses_test")
-    assert.equal(steered.delivery, "steer")
-    assert.ok(
-      steered.text.startsWith("opencode-mistral-vibe doctor: five subsystem probes below"),
-      "the doctor header opens the message",
-    )
-    assert.ok(
-      steered.text.includes(`Interpreter: ${vibePython()}`),
-      "the wiring's resolvePython feeds the runtime probe",
-    )
-    assert.ok(
-      steered.text.includes("mistral-vibe version: 3.1.3 (compatible with the pinned 3.1.x gate)"),
-      "the seamed version probe feeds the gate verdict",
-    )
-    assert.ok(
-      steered.text.includes(
-        `Mistral Vibe (mistral-vibe, main): store ${join(homedir(), ".vibe", "file_keyring.json")} exists-readable`,
-      ),
-      "the wiring's accounts feed the store sections",
-    )
-    assert.ok(
-      steered.text.includes(`vibe_file_keyring under ${vibePython()}: loadable`),
-      "the seamed backend probe feeds the backend section",
-    )
-    assert.ok(
-      steered.text.includes("Mistral Vibe (mistral-vibe): probe ok: catalog remote, 1/2 models authenticated"),
-      "the seamed bridge probe feeds the bridge section",
-    )
-    assert.ok(
-      steered.text.includes(
-        `${LOG_POINTERS.path}: present, 1234 bytes (cap 100000 bytes, rotations .1/.2/.3 with the oldest dropped)`,
-      ),
-      "the seamed log stat renders",
-    )
-  } finally {
-    await teardown()
-    _setDoctorDeps(undefined)
-    delete process.env.FAKE_BRIDGE_SCENARIO
-  }
-})
-
 // --- the config-ux command (plan-config-ux-02-execution.md T2, citing D1/D3) ---
 // It steers exactly ONE message and is STEER-ONLY - the plugin never writes a
 // config file and never deletes a credential store - every case below runs
@@ -1508,12 +1478,12 @@ const accountsContext = () =>
     options: { python: vibePython(), accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }] },
   })
 
-test("the accounts command registers beside the eight with the D1 description", async () => {
+test("the accounts command registers beside the seven with the D1 description", async () => {
   const ctx = accountsContext()
   const teardown = await plugin.setup(ctx)
   try {
     assert.equal(command(ctx, "opencode-mistral-vibe:accounts").description, ACCOUNTS_DESCRIPTION)
-    assert.equal(ctx.calls.commands.length, 9, "nine commands are registered in total")
+    assert.equal(ctx.calls.commands.length, 8, "eight commands are registered in total")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO

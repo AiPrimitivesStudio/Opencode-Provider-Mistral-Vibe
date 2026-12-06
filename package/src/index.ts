@@ -16,7 +16,6 @@ import { configure as configureRuntime, managedRuntime, runtimeBase } from "./ru
 import { checkForUpdates, versionReport } from "./update.js"
 import { onboardLogin } from "./accounts.js"
 import { buildReportMessage, collectReport, type AccountReport, type Field } from "./report.js"
-import { buildDoctorMessage, collectDoctor } from "./doctor.js"
 import { buildHelpMessage } from "./help.js"
 import {
   buildModelsMessage,
@@ -547,7 +546,8 @@ export default Plugin.define({
       // its real cause (never masked, never thrown past the command).
       editor.add({
         name: "opencode-mistral-vibe:status",
-        description: "Show per-account connection, budget, cooldowns, catalog sources and the runtime line",
+        description:
+          "Show per-account connection, budget, cooldowns, catalog sources, the runtime line and the zero-spend health probes",
         execute: async (input) => {
           const steer = (text: string) =>
             ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
@@ -617,27 +617,6 @@ export default Plugin.define({
             )
           } catch (error) {
             message = `The refresh summary could not be assembled: ${error instanceof Error ? error.message : String(error)}`
-          }
-          await steer(message)
-        },
-      })
-      editor.add({
-        name: "opencode-mistral-vibe:doctor",
-        description: "Run the subsystem health checks and report each with its real cause",
-        execute: async (input) => {
-          const steer = (text: string) =>
-            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
-          let message: string
-          try {
-            message = buildDoctorMessage(
-              await collectDoctor({
-                accounts: async () => config.accounts,
-                python: resolvePython,
-                managed: () => managedRuntime(runtimeBase()),
-              }),
-            )
-          } catch (error) {
-            message = `The doctor report could not be assembled: ${error instanceof Error ? error.message : String(error)}`
           }
           await steer(message)
         },

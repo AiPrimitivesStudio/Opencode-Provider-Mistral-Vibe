@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { homedir } from "node:os"
+import { join } from "node:path"
 
 // The status, refresh-summary and models builders (plan-visibility-commands.md T1):
 // every test runs offline through injected deps - no real state, no spawns, no
@@ -15,11 +17,12 @@ const {
   _setStatusDeps,
 } = await import("../src/status.ts")
 const { recordCatalogPrices, _resetPrices } = await import("../src/prices.ts")
+const { LOG_POINTERS } = await import("../src/report.ts")
 
 const NOW = Date.parse("2026-12-03T15:00:00.000Z")
 
 const HEADER_STATUS =
-  "opencode-mistral-vibe status: the snapshot below is the plugin's in-memory state - nothing was probed or fetched to build it."
+  "opencode-mistral-vibe status: the snapshot sections below read only the plugin's in-memory state; the health sections run the zero-spend probes (never a completion) - nothing else was probed or fetched."
 const HEADER_REFRESH =
   "opencode-mistral-vibe refresh: the refresh ran on demand; the summary below is the state after it."
 const HEADER_MODELS =
@@ -81,6 +84,11 @@ const deps = (overrides = {}) => ({
   managed: () => "C:/managed/3.1.3/Scripts/python.exe",
   prices: () => SEAM_PRICES,
   now: () => NOW,
+  probeVersion: async () => "3.1.3",
+  store: async () => ({ state: "exists-readable" }),
+  backend: async () => ({ ok: true }),
+  bridge: async () => ({ catalog: catalogRaw("cache", THREE) }),
+  log: async () => ({ exists: true, size: 1234 }),
   ...overrides,
 })
 
@@ -251,6 +259,35 @@ test("the runtime line: resolved interpreter, pinned version, managed present an
     ),
     `the resolution failure must render inline, got:\n${failed}`,
   )
+})
+
+// (5b) the health sections - the probes the doctor command used to run alone,
+// now rendered by the merged status message (zero-spend, never a completion).
+test("the health sections follow the runtime line in the fixed probe order, every probe from the seam", async () => {
+  const message = buildStatusMessage(await collectStatus(deps()))
+  const order = [
+    HEADER_STATUS,
+    "Accounts:",
+    "Catalog sources:",
+    "Runtime: interpreter C:/runtime/Scripts/python.exe",
+    "Version gate:",
+    "mistral-vibe version: 3.1.3 (compatible with the pinned 3.1.x gate)",
+    "Credential stores (existence and JSON readability only - the content is never read or shown):",
+    `Mistral Vibe (mistral-vibe, main): store ${join(homedir(), ".vibe", "file_keyring.json")} exists-readable`,
+    "Keyring backend (module import only - no store is opened):",
+    "vibe_file_keyring under C:/runtime/Scripts/python.exe: loadable",
+    "Bridge probes (one zero-spend probe request per account - never a completion):",
+    "Mistral Vibe (mistral-vibe): probe ok: catalog cache, 2/3 models authenticated",
+    "Diagnostics log (stat only - the content is never read):",
+    `${LOG_POINTERS.path}: present, 1234 bytes (cap 100000 bytes, rotations .1/.2/.3 with the oldest dropped)`,
+    FOOTER_STATUS,
+  ]
+  let position = -1
+  for (const needle of order) {
+    const next = message.indexOf(needle, position + 1)
+    assert.ok(next > position, `"${needle}" must follow the previous section, got:\n${message}`)
+    position = next
+  }
 })
 
 // (6) the refresh summary

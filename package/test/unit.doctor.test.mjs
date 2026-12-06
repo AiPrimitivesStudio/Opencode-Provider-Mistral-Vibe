@@ -6,12 +6,14 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { vibePython } from "./helpers.mjs"
 
-// The doctor probes (plan-visibility-commands.md T2): the seam-injected tests
-// never spawn anything and never touch real state; the probe-IMPLEMENTATION
-// tests use hermetic tmpdir fixtures, the test interpreter (vibePython) and
-// the scripted fake bridge - all offline.
-const { collectDoctor, buildDoctorMessage, probeStore, probeBackend, probeBridge, probeLog, _setDoctorDeps } =
-  await import("../src/doctor.ts")
+// The health probes (plan-visibility-commands.md T2, merged into the status
+// command): the seam-injected tests never spawn anything and never touch real
+// state; the probe-IMPLEMENTATION tests use hermetic tmpdir fixtures, the test
+// interpreter (vibePython) and the scripted fake bridge - all offline. The
+// probes are exported from src/status.ts (the doctor command folded into
+// status); the message assertions run through buildStatusMessage.
+const { collectStatus, buildStatusMessage, probeStore, probeBackend, probeBridge, probeLog, _setStatusDeps } =
+  await import("../src/status.ts")
 const { LOG_POINTERS } = await import("../src/report.ts")
 const { REQUIRED_VIBE_VERSION, _setProbedVersion } = await import("../src/runtime.ts")
 
@@ -19,7 +21,7 @@ const MANAGED = "C:/managed/3.1.3/Scripts/python.exe"
 const TEST_PYTHON = "C:/runtime/Scripts/python.exe"
 
 const HEADER =
-  "opencode-mistral-vibe doctor: five subsystem probes below; every failure carries its real cause and nothing here reads credential store content or the diagnostics log body."
+  "opencode-mistral-vibe status: the snapshot sections below read only the plugin's in-memory state; the health sections run the zero-spend probes (never a completion) - nothing else was probed or fetched."
 
 // The real probeVersion default resolves through runtime.ts's cache, seeded
 // here (the existing _setProbedVersion seam path) so no test spawns a probe.
@@ -51,6 +53,16 @@ const deps = (overrides = {}) => ({
     { name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined },
     { name: "Work", id: "mistral-vibe-work", main: false, credentials: "C:/vibe/file_keyring.work.json" },
   ],
+  catalog: async () => catalogRaw("cache", THREE),
+  connection: async () => ({ id: "cred_test" }),
+  autoState: () => ({
+    budget: undefined,
+    budgetError: undefined,
+    budgetFailures: 0,
+    cooldownUntil: 0,
+    rateLimitCount: 0,
+    rateLimitWindowStart: 0,
+  }),
   python: async () => TEST_PYTHON,
   managed: () => MANAGED,
   store: async () => ({ state: "exists-readable" }),
@@ -62,27 +74,27 @@ const deps = (overrides = {}) => ({
 
 // (1) runtime probe success and failure
 test("the runtime probe: the resolved interpreter, the seeded version probe and the managed state", async () => {
-  const data = await collectDoctor(deps())
+  const data = await collectStatus(deps())
   assert.deepEqual(data.runtime.python, { ok: true, value: TEST_PYTHON })
   assert.deepEqual(
-    data.runtime.version,
+    data.version,
     { ok: true, value: "3.1.3" },
     "the version probe runs against the resolved interpreter",
   )
   assert.deepEqual(data.runtime.managed, { ok: true, value: MANAGED })
-  const message = buildDoctorMessage(data)
+  const message = buildStatusMessage(data)
   assert.ok(message.startsWith(HEADER), `the header opens the message, got:\n${message}`)
   assert.ok(message.includes("Runtime:"))
-  assert.ok(message.includes(`Interpreter: ${TEST_PYTHON}`))
+  assert.ok(message.includes(`interpreter ${TEST_PYTHON}`))
   assert.ok(message.includes("mistral-vibe version: 3.1.3 (compatible with the pinned 3.1.x gate)"))
-  assert.ok(message.includes(`Managed runtime: present (${MANAGED})`))
+  assert.ok(message.includes(`managed runtime: present (${MANAGED})`))
 })
 
 test("the runtime probe failure: the real resolution error renders inline and the version and backend probes name the skip reason", async () => {
   const cause =
     "Mistral Vibe's Python environment was not found. Install with uv tool install mistral-vibe==3.1.3, or set the 'python' option in your opencode.json plugin options."
-  const message = buildDoctorMessage(
-    await collectDoctor(
+  const message = buildStatusMessage(
+    await collectStatus(
       deps({
         python: async () => {
           throw new Error(cause)
@@ -91,13 +103,13 @@ test("the runtime probe failure: the real resolution error renders inline and th
       }),
     ),
   )
-  assert.ok(message.includes(`Interpreter: unknown (real cause: ${cause})`))
+  assert.ok(message.includes(`interpreter unknown (real cause: ${cause})`))
   assert.ok(
     message.includes(
       `mistral-vibe version: unknown (real cause: not probed (the interpreter could not be resolved: ${cause}))`,
     ),
   )
-  assert.ok(message.includes("Managed runtime: absent"))
+  assert.ok(message.includes("managed runtime: absent"))
   assert.ok(
     message.includes(
       `vibe_file_keyring: unknown (real cause: not probed (the interpreter could not be resolved: ${cause}))`,
@@ -108,16 +120,16 @@ test("the runtime probe failure: the real resolution error renders inline and th
 
 // (2) the version-gate verdict
 test("the version-gate verdict: 3.1.x compatible, a foreign version INCOMPATIBLE, not installed honest, probe failure with its cause", async () => {
-  const incompatible = buildDoctorMessage(await collectDoctor(deps({ probeVersion: async () => "3.0.9" })))
+  const incompatible = buildStatusMessage(await collectStatus(deps({ probeVersion: async () => "3.0.9" })))
   assert.ok(
     incompatible.includes(
       `mistral-vibe version: 3.0.9 (INCOMPATIBLE: the pinned gate accepts the 3.1.x line only, pinned ${REQUIRED_VIBE_VERSION})`,
     ),
   )
-  const none = buildDoctorMessage(await collectDoctor(deps({ probeVersion: async () => undefined })))
+  const none = buildStatusMessage(await collectStatus(deps({ probeVersion: async () => undefined })))
   assert.ok(none.includes(`mistral-vibe version: not installed (the pinned runtime is ${REQUIRED_VIBE_VERSION})`))
-  const probeFail = buildDoctorMessage(
-    await collectDoctor(
+  const probeFail = buildStatusMessage(
+    await collectStatus(
       deps({
         probeVersion: async () => {
           throw new Error("probe exploded")
@@ -155,8 +167,8 @@ test("probeStore: exists-readable, exists-unparseable with a REDACTED cause, and
 
 test("the per-account store sections: the main account reads the original store, named accounts their own; every state renders", async () => {
   const called = []
-  const message = buildDoctorMessage(
-    await collectDoctor(
+  const message = buildStatusMessage(
+    await collectStatus(
       deps({
         store: async (path) => {
           called.push(path)
@@ -176,8 +188,8 @@ test("the per-account store sections: the main account reads the original store,
     ),
   )
   assert.ok(message.includes("Work (mistral-vibe-work): store C:/vibe/file_keyring.work.json exists-readable"))
-  const mixed = buildDoctorMessage(
-    await collectDoctor(
+  const mixed = buildStatusMessage(
+    await collectStatus(
       deps({
         store: async (path) =>
           path.endsWith(".work.json")
@@ -195,8 +207,8 @@ test("the per-account store sections: the main account reads the original store,
     ),
   )
   assert.ok(mixed.includes("store C:/vibe/file_keyring.work.json missing"))
-  const unreadable = buildDoctorMessage(
-    await collectDoctor(
+  const unreadable = buildStatusMessage(
+    await collectStatus(
       deps({
         store: async () => ({ state: "unreadable", cause: "EACCES: permission denied" }),
         backend: async () => ({ ok: false, cause: "Traceback: ModuleNotFoundError" }),
@@ -224,13 +236,13 @@ test("probeBackend: a failing probe carries the real stderr, never a mask", asyn
 
 // (5) the bridge probe
 test("the bridge probe sits behind the seam: source, authenticated count, the no-catalog case and the failure cause", async () => {
-  const message = buildDoctorMessage(await collectDoctor(deps()))
+  const message = buildStatusMessage(await collectStatus(deps()))
   assert.ok(message.includes("Mistral Vibe (mistral-vibe): probe ok: catalog cache, 2/3 models authenticated"))
   assert.ok(message.includes("Work (mistral-vibe-work): probe ok: catalog cache, 2/3 models authenticated"))
-  const noCatalog = buildDoctorMessage(await collectDoctor(deps({ bridge: async () => ({ catalog: undefined }) })))
+  const noCatalog = buildStatusMessage(await collectStatus(deps({ bridge: async () => ({ catalog: undefined }) })))
   assert.ok(noCatalog.includes("Mistral Vibe (mistral-vibe): probe failed: the probe completed but emitted no catalog"))
-  const boom = buildDoctorMessage(
-    await collectDoctor(
+  const boom = buildStatusMessage(
+    await collectStatus(
       deps({
         bridge: async () => {
           throw new Error("bridge exploded")
@@ -267,8 +279,8 @@ test("a failing real bridge probe renders its real cause through the collect pat
     config: resolveConfig({ python: "Z:/not-a-real/python.exe" }),
   })
   try {
-    const message = buildDoctorMessage(
-      await collectDoctor(
+    const message = buildStatusMessage(
+      await collectStatus(
         deps({
           python: async () => "Z:/not-a-real/python.exe",
           backend: async () => ({ ok: true }),
@@ -297,14 +309,14 @@ test("probeLog and its section: stat only, with the LOG_POINTERS cap and rotatio
       assert.equal(notDir.exists, false, "a stat failure that is not ENOENT still reports absent")
       assert.ok(notDir.cause.length > 0, "the real stat failure rides along")
     }
-    const message = buildDoctorMessage(await collectDoctor(deps()))
+    const message = buildStatusMessage(await collectStatus(deps()))
     assert.ok(message.includes("Diagnostics log (stat only - the content is never read):"))
     assert.ok(
       message.includes(
         `${LOG_POINTERS.path}: present, 1234 bytes (cap 100000 bytes, rotations .1/.2/.3 with the oldest dropped)`,
       ),
     )
-    const absentMessage = buildDoctorMessage(await collectDoctor(deps({ log: async () => ({ exists: false }) })))
+    const absentMessage = buildStatusMessage(await collectStatus(deps({ log: async () => ({ exists: false }) })))
     assert.ok(
       absentMessage.includes(
         `${LOG_POINTERS.path}: absent (no diagnostics written yet; cap 100000 bytes, rotations .1/.2/.3 with the oldest dropped)`,
@@ -317,8 +329,18 @@ test("probeLog and its section: stat only, with the LOG_POINTERS cap and rotatio
 
 // (7) the assembled message structure
 test("the five probes assemble into ONE message in the fixed probe order", async () => {
-  const message = buildDoctorMessage(await collectDoctor(deps()))
-  const order = [HEADER, "Runtime:", "Credential stores", "Keyring backend", "Bridge probes", "Diagnostics log"]
+  const message = buildStatusMessage(await collectStatus(deps()))
+  const order = [
+    HEADER,
+    "Accounts:",
+    "Catalog sources:",
+    "Runtime:",
+    "Version gate:",
+    "Credential stores",
+    "Keyring backend",
+    "Bridge probes",
+    "Diagnostics log",
+  ]
   let position = -1
   for (const needle of order) {
     const next = message.indexOf(needle, position + 1)
@@ -328,8 +350,8 @@ test("the five probes assemble into ONE message in the fixed probe order", async
 })
 
 test("an accounts-read failure renders the store and bridge sections unavailable with the real cause", async () => {
-  const message = buildDoctorMessage(
-    await collectDoctor(
+  const message = buildStatusMessage(
+    await collectStatus(
       deps({
         accounts: async () => {
           throw new Error("accounts exploded")
@@ -351,8 +373,8 @@ test("an accounts-read failure renders the store and bridge sections unavailable
 })
 
 test("never-mask: failures in the injected probes render inline with the message still assembled", async () => {
-  const message = buildDoctorMessage(
-    await collectDoctor(
+  const message = buildStatusMessage(
+    await collectStatus(
       deps({
         managed: () => {
           throw new Error("managed exploded")
@@ -372,20 +394,20 @@ test("never-mask: failures in the injected probes render inline with the message
   for (const cause of ["managed exploded", "store stat exploded", "backend exploded", "log stat exploded"]) {
     assert.ok(message.includes(cause), `the real cause "${cause}" must render inline`)
   }
-  assert.ok(message.includes("Managed runtime: unknown (real cause: managed exploded)"))
+  assert.ok(message.includes("managed runtime: unknown (real cause: managed exploded)"))
   assert.ok(message.includes("vibe_file_keyring: unknown (real cause: backend exploded)"))
   assert.ok(message.includes("store stat exploded"))
   assert.ok(message.includes("log stat exploded"))
 })
 
 // (8) the seam restore
-test("_setDoctorDeps(undefined) restores the production defaults", async () => {
-  _setDoctorDeps({ python: async () => "C:/seam/python.exe", managed: () => "C:/seam/managed.exe" })
-  const seeded = await collectDoctor({})
+test("_setStatusDeps(undefined) restores the production defaults", async () => {
+  _setStatusDeps({ python: async () => "C:/seam/python.exe", managed: () => "C:/seam/managed.exe" })
+  const seeded = await collectStatus({})
   assert.deepEqual(seeded.runtime.python, { ok: true, value: "C:/seam/python.exe" })
   assert.deepEqual(seeded.runtime.managed, { ok: true, value: "C:/seam/managed.exe" })
-  _setDoctorDeps(undefined)
-  const production = await collectDoctor({})
+  _setStatusDeps(undefined)
+  const production = await collectStatus({})
   assert.equal(
     production.runtime.python.ok,
     false,
