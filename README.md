@@ -23,25 +23,26 @@ or straight from the GitHub repository:
 opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#main::path:package"
 ```
 
-### 2. Log in
+### 2. Sign in
 
-Pick the line that matches your machine:
+Run inside OpenCode:
 
-- **Already holding a Vibe plan login in `~/.vibe/file_keyring.json`** (a previous login through this plugin, or a manual login with the file-keyring environment): you are done. `/connect` -> **Mistral Vibe** -> **Use Vibe login** -> pick a model in `/models` - credentials are read at request time, so models work immediately - no reconnect needed.
-- **Everyone else** - starting fresh, or the vibe CLI works but its login is an API key or sits in the OS keyring (macOS Keychain): run `/opencode-mistral-vibe:accounts login Mistral Vibe` inside OpenCode. A browser opens; sign in with your Vibe plan account. It works on every platform - on Windows it is the only path that can store the login the plugin reads (a bare terminal login fails there; [why](docs/reference.md#manual-login)).
+```text
+/opencode-mistral-vibe:accounts login Mistral Vibe
+```
 
-(The connection badge may still read not-logged-in until the next refresh; reconnecting once simply clears it sooner.)
+A browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform; on Windows it is the only path that can store the login the plugin reads ([why](docs/reference.md#manual-login)).
 
-### 3. Start prompting
+Upgrading from an earlier version of this plugin? Your existing login keeps working - skip ahead. ([Details](docs/reference.md#multiple-accounts))
 
-`/models` -> pick a model -> go.
+### 3. Pick a model and go
 
-### 4. Add another account (optional)
+`/connect` -> **Mistral Vibe** -> **Use Vibe login** -> pick a model in `/models`. (The connection badge may lag one refresh; reconnecting once clears it sooner.)
 
-- No hand-editing: `/opencode-mistral-vibe:accounts add Work` - the agent makes the one-line config entry, and the guided browser sign-in launches with it: the account appears in `/connect` once OpenCode reloads the config, already logged in; `remove` and `rename` work the same way, and `accounts login <name>` re-runs the guided sign-in for a configured account.
-- From two configured accounts on, a `mistral-vibe-auto` provider appears and picks the account per request - remaining budget first, rate-limit awareness second ([the details](docs/reference.md#auto-provider)).
+### 4. More (optional)
 
-For a quick look at how things stand, `/opencode-mistral-vibe:status` shows every account's connection, budget and runtime health at a glance, followed by the health probes - the version-vs-pin gate, each credential store's existence and parseability (never its content), the keyring backend import, a zero-spend bridge probe per account, and the diagnostics log's stat - naming every problem's real cause; `/opencode-mistral-vibe:models` lists each account's models with their costs, and `/opencode-mistral-vibe:refresh` re-fetches the catalogs and budgets on demand.
+- Another Vibe plan: `/opencode-mistral-vibe:accounts add Work` - the config entry and the guided sign-in happen for you ([multi-account guide](docs/reference.md#multiple-accounts)).
+- Health at a glance: `/opencode-mistral-vibe:status`. Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
 
 ### Pinning a version
 
