@@ -128,6 +128,20 @@ The `accounts` option turns one plugin into several independent Vibe providers -
   keeps the bare `mistral-vibe` id). Two accounts deriving the same id are a
   startup error - give them distinct names.
 
+### The accounts command
+
+`/opencode-mistral-vibe:accounts` is the no-hand-edit path through the rules above: the plugin validates the request and steers exactly one instruction message, and the agent performs the surgical, comment-preserving config edit under OpenCode's permission machinery - the plugin itself never writes config files. The three verbs:
+
+- `add <name>` - the agent appends `{ "name": "<name>" }` to the `accounts` array (creating the array if the plugin options block has none). Once OpenCode reloads the config, the guided login follows: run `/opencode-mistral-vibe:login <name>` (see [The onboarding flow](#the-onboarding-flow)). An already-configured name (matched case-insensitively) adds nothing - the answer points straight at the login instead.
+- `remove <name> [--delete-credentials]` - the agent removes the config entry; the account's credential store is **kept** and its path is named in the instruction. With `--delete-credentials` the agent deletes that store file as well, but only after your explicit confirmation in the session (OpenCode's permission machinery is the backstop) - the plugin never deletes credential stores. The main account's store is the original `~/.vibe/file_keyring.json`, which the vibe CLI itself uses.
+- `rename <old> <new>` - for a named account, the agent edits the config entry AND renames the store file `~/.vibe/file_keyring.<old-slug>.json` to `~/.vibe/file_keyring.<new-slug>.json` (a plain file rename - nothing inside the file changes, so the login survives). For the main account it is a config edit only: the original store stays untouched whatever the account is called. The provider id changes with the name (`mistral-vibe-<slug>`), so reconnect the account in `/connect` after the reload.
+
+OpenCode watches its config files and reloads them on save (config.updated); if the new provider does not appear in /connect after the reload, restart the OpenCode server (opencode service restart) - rapid double reloads can leave plugins unloaded (anomalyco/opencode#60229).
+
+### Opening the config file
+
+`/opencode-mistral-vibe:config open` finds the active OpenCode config file and opens it with the OS default app - the file the surgical edits above target. The discovery checks `opencode.json` / `opencode.jsonc` in each directory walking up from the project directory (directly and inside its `.opencode` folder, the direct file winning over the `.opencode` one in the same directory), then the global config directory. Caveat: if the OpenCode server was launched with `OPENCODE_CONFIG` pointing at a custom file, that custom file - not this one - may be the active config; you can open the active one yourself. If the discovery finds nothing or the launch fails, the command says so with the real cause - never masked.
+
 ### Credential file naming
 
 | Account        | Store                                                         |
@@ -162,6 +176,8 @@ flow:
 
 For the main account the same command performs the original login (into the
 original store) with the same Windows keyring environment.
+
+The account itself is configured first: `/opencode-mistral-vibe:accounts add <name>` is the no-hand-edit entry (see [The accounts command](#the-accounts-command)), and the flow above is the login half of its chain once OpenCode has reloaded the config.
 
 ### Auto provider
 
