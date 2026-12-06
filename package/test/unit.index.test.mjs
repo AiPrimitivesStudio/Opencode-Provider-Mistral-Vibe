@@ -20,7 +20,7 @@ configure({
 })
 
 const plugin = (await import("../src/index.ts")).default
-const { autoState, recordBudget } = await import("../src/auto.ts")
+const { autoState, recordBudget, resetAutoState } = await import("../src/auto.ts")
 
 function mockContext({ workspaceID, saved, connection, options, projectDirectory } = {}) {
   const calls = {
@@ -779,6 +779,10 @@ test("the 30-minute catalog tick refreshes every account's catalog and teardown 
 })
 
 test("the auto provider refreshes the catalogs and retries a model that appears only after the refresh", async () => {
+  // The missing-refresh clamp is module state shared by every router in this
+  // process (the T2 flake: a clamp set by any earlier auto request survives
+  // into this test and silently skips the refresh). Start clean.
+  resetAutoState()
   const counterFile = join(tmpdir(), `vibe-catalog-counter-${process.pid}.json`)
   const ctx = mockContext({
     connection: CONNECTION,
@@ -826,6 +830,8 @@ test("the auto provider refreshes the catalogs and retries a model that appears 
 })
 
 test("a model no account offers surfaces the original never-masked error", async () => {
+  // Same clamp hygiene: this test needs the refresh-on-missing-model to RUN.
+  resetAutoState()
   const ctx = mockContext({
     connection: CONNECTION,
     options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
@@ -856,6 +862,8 @@ test("a model no account offers surfaces the original never-masked error", async
 })
 
 test("a model offered but unauthenticated everywhere counts as absent for the auto provider", async () => {
+  // Same clamp hygiene as the other auto-selection tests.
+  resetAutoState()
   process.env.FAKE_BRIDGE_SCENARIO = "unauthenticated-catalog"
   const ctx = mockContext({
     connection: CONNECTION,
