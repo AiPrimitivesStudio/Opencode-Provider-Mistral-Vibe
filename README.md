@@ -43,7 +43,7 @@ For a quick look at how things stand, `/opencode-mistral-vibe:status` shows ever
 
 ### Adding another account
 
-A second Vibe plan? Each configured account becomes its own provider. Adding one is a one-line `accounts` entry in the plugin options. Run `/opencode-mistral-vibe:login Work` inside OpenCode and sign in when the browser opens - details in the [docs](docs/reference.md#multiple-accounts). From two configured accounts on, a `mistral-vibe-auto` provider also appears and picks the account per request (remaining budget + rate-limit awareness) - [the details](docs/reference.md#auto-provider).
+A second Vibe plan? Each configured account becomes its own provider. Add one without editing anything by hand: run `/opencode-mistral-vibe:accounts add Work` inside OpenCode and the agent makes the one-line `accounts` entry in the plugin options for you, with the guided login following once OpenCode reloads the config. `remove <name> [--delete-credentials]` and `rename <old> <new>` work alongside, and `/opencode-mistral-vibe:config open` shows the config file in your OS default app - details in the [docs](docs/reference.md#multiple-accounts). From two configured accounts on, a `mistral-vibe-auto` provider also appears and picks the account per request (remaining budget + rate-limit awareness) - [the details](docs/reference.md#auto-provider).
 
 Pin a version by pointing at a tag instead of the branch (`#v1.0.0::path:package`), or ride the newest release with `#latest` - it moves with every release. A tag install stays on the version it resolved until you run `opencode plugin update`; `#main` follows the branch instead.
 
