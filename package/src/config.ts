@@ -53,6 +53,21 @@ export interface Account {
   readonly credentials: string | undefined
 }
 
+/**
+ * An account as a config edit would draft it: the shape the config-ux command
+ * core (src/configux.ts) builds and validates before the edit exists. Same
+ * contract as Account minus `main` - a draft with `credentials: undefined` IS
+ * the main account (it uses the original store).
+ */
+export interface AccountDraft {
+  /** Display name, exactly as the draft configures it. */
+  readonly name: string
+  /** Provider id: `mistral-vibe-<slug>` (a slug already prefixed is not double-prefixed). */
+  readonly id: string
+  /** The account's credential file (`~/.vibe/file_keyring.<slug>.json`); undefined for the main account. */
+  readonly credentials: string | undefined
+}
+
 const DEFAULT_ACCOUNT: Account = { name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }
 
 /** The derived auto-selecting provider's id. Reserved: no account may derive it. */
@@ -109,6 +124,41 @@ function normalizeAccounts(input: { name: string; main: boolean }[] | undefined)
     seen.add(account.id)
   }
   return accounts
+}
+
+/**
+ * Validate a NEW account name against the same rules normalizeAccounts
+ * enforces at load time (the config-time rules): non-empty after trim, the
+ * derived provider id must not be the reserved auto id, no case-insensitive
+ * duplicate name, no duplicate derived id. On success the draft carries the
+ * derived id and the account's own credential-file path; a command-created
+ * account is never the main account, so its credentials are always that path.
+ * Never throws: the failure comes back as { ok: false, cause } with the real
+ * reason, mirroring the normalizeAccounts error texts.
+ */
+export function validateNewAccountName(
+  name: string,
+  existing: readonly AccountDraft[],
+): { ok: true; draft: AccountDraft } | { ok: false; cause: string } {
+  const trimmed = name.trim()
+  if (trimmed.length === 0)
+    return { ok: false, cause: "The account name is empty after trimming - give the account a non-empty name." }
+  const slug = accountSlug(trimmed)
+  const id = accountId(slug)
+  if (id === AUTO_PROVIDER_ID)
+    return {
+      ok: false,
+      cause: `The account name "${trimmed}" derives the reserved provider id "${AUTO_PROVIDER_ID}" - that id belongs to the derived auto provider. Rename the account.`,
+    }
+  const duplicate = existing.find((account) => account.name.toLowerCase() === trimmed.toLowerCase())
+  if (duplicate !== undefined)
+    return {
+      ok: false,
+      cause: `An account named "${duplicate.name}" is already configured (names match case-insensitively) - pick a different name.`,
+    }
+  if (existing.some((account) => account.id === id))
+    return { ok: false, cause: `Two accounts derive the same provider id "${id}" - give them distinct names.` }
+  return { ok: true, draft: { name: trimmed, id, credentials: credentialFile(slug) } }
 }
 
 export type ResolvedConfig = Readonly<
