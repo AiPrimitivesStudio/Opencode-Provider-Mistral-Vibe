@@ -98,6 +98,11 @@ jobs:
         shell: pwsh
         run: |
           $python = (Get-Command python).Source
+          # The keyring-backed credential store: the in-process bridge tests
+          # import vibe_file_keyring.py, which imports the keyring package.
+          # The runner's setup-python does not ship it (the real vibe runtime
+          # python does), so the test interpreter gets it explicitly.
+          python -m pip install --quiet --disable-pip-version-check keyring
           "OPENCODE_VIBE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install dependencies
@@ -188,7 +193,9 @@ jobs:
             echo "the installed package.json was not found under the npm-pack prefix: $installed_json" >&2
             exit 1
           fi
-          expected="$(node -p "require('$GITHUB_WORKSPACE/package/package.json').version")"
+          # argv, not a quoted literal: on Windows $GITHUB_WORKSPACE carries
+          # backslashes, and a JS string literal eats them as escapes.
+          expected="$(node -p "require(process.argv[1]).version" "$GITHUB_WORKSPACE/package/package.json")"
           installed="$(node -p "require(process.argv[1]).version" "$installed_json")"
           if [ "$installed" != "$expected" ]; then
             echo "installed version $installed does not match the checkout version $expected" >&2
