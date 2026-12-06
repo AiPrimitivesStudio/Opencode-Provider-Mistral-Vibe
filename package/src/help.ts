@@ -41,7 +41,6 @@ export const COMMAND_SUMMARY: readonly CommandSummaryEntry[] = [
     args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new>",
     description: "add, remove or rename a Vibe account (agent-steered config edit)",
   },
-  { name: "config", args: "open", description: "open the active opencode config file with the OS default app" },
 ]
 
 /** The eight plugin options in display order; the defaults come from resolveConfig({}). */

@@ -20,7 +20,7 @@ const COMMAND_LINES = [
 ]
 
 // (1) the three static constants
-test("COMMAND_SUMMARY lists exactly the ten live commands; OPTIONS_SUMMARY exactly the eight options", () => {
+test("COMMAND_SUMMARY lists exactly the nine live commands; OPTIONS_SUMMARY exactly the eight options", () => {
   assert.deepEqual(COMMAND_SUMMARY, [
     { name: "login", args: "<account>", description: "the guided account onboarding" },
     { name: "version", args: "", description: "the version report" },
@@ -35,7 +35,6 @@ test("COMMAND_SUMMARY lists exactly the ten live commands; OPTIONS_SUMMARY exact
       args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new>",
       description: "add, remove or rename a Vibe account (agent-steered config edit)",
     },
-    { name: "config", args: "open", description: "open the active opencode config file with the OS default app" },
   ])
   assert.deepEqual(
     OPTIONS_SUMMARY.map((option) => option.name),

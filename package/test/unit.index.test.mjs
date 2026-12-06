@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { EventEmitter } from "node:events"
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
@@ -944,7 +943,6 @@ test("the report command registers beside version/login with the D1 name and des
       "opencode-mistral-vibe:refresh",
       "opencode-mistral-vibe:doctor",
       "opencode-mistral-vibe:accounts",
-      "opencode-mistral-vibe:config",
     ])
     const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:report")
     assert.equal(command.description, REPORT_DESCRIPTION)
@@ -1066,8 +1064,8 @@ test("the registered commands and the help content stay in sync (both directions
     const helpText = ctx.calls.prompts[0].text
     const listed = [...helpText.matchAll(/^\/opencode-mistral-vibe:(\S+)/gm)].map((match) => match[1])
     const registered = ctx.calls.commands.map((definition) => definition.name.replace("opencode-mistral-vibe:", ""))
-    assert.equal(registered.length, 10, "ten commands are registered")
-    assert.equal(COMMAND_SUMMARY.length, 10, "COMMAND_SUMMARY lists exactly ten entries")
+    assert.equal(registered.length, 9, "nine commands are registered")
+    assert.equal(COMMAND_SUMMARY.length, 9, "COMMAND_SUMMARY lists exactly nine entries")
     assert.deepEqual(
       [...listed].sort(),
       [...registered].sort(),
@@ -1490,13 +1488,12 @@ test("the doctor command steers exactly ONE message from the seeded probes", asy
   }
 })
 
-// --- the config-ux commands (plan-config-ux-02-execution.md T2, citing D1/D3/D4) ---
-// Both commands steer exactly ONE message; the plugin NEVER writes a config
-// file and NEVER deletes a credential store - every case below runs fully
-// offline through the _setConfigUxDeps seam and the mockContext seam.
+// --- the config-ux command (plan-config-ux-02-execution.md T2, citing D1/D3) ---
+// It steers exactly ONE message and is STEER-ONLY - the plugin never writes a
+// config file and never deletes a credential store - every case below runs
+// fully offline through the mockContext seam.
 
 const ACCOUNTS_DESCRIPTION = "Add, remove or rename a Vibe account (agent-steered config edit)"
-const CONFIG_DESCRIPTION = "Open the active opencode config file with the OS default app"
 
 // The pinned D3 reload/restart wording (byte-exact, never rewrapped).
 const RELOAD_RESTART =
@@ -1511,13 +1508,12 @@ const accountsContext = () =>
     options: { python: vibePython(), accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }] },
   })
 
-test("the accounts and config commands register beside the eight with the D1 descriptions", async () => {
+test("the accounts command registers beside the eight with the D1 description", async () => {
   const ctx = accountsContext()
   const teardown = await plugin.setup(ctx)
   try {
     assert.equal(command(ctx, "opencode-mistral-vibe:accounts").description, ACCOUNTS_DESCRIPTION)
-    assert.equal(command(ctx, "opencode-mistral-vibe:config").description, CONFIG_DESCRIPTION)
-    assert.equal(ctx.calls.commands.length, 10, "ten commands are registered in total")
+    assert.equal(ctx.calls.commands.length, 9, "nine commands are registered in total")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
@@ -1741,149 +1737,6 @@ test("an accounts assembly failure steers exactly ONE message carrying the real 
     assert.ok(ctx.calls.prompts[0].text.includes("reading 'text'"), "the steered failure carries the real cause")
   } finally {
     await teardown()
-    delete process.env.FAKE_BRIDGE_SCENARIO
-  }
-})
-
-test("the config command: a bare or unknown run steers ONE usage message naming the open arg", async () => {
-  const ctx = mockContext({ connection: CONNECTION })
-  const teardown = await plugin.setup(ctx)
-  try {
-    await command(ctx, "opencode-mistral-vibe:config").execute({
-      sessionID: "ses_test",
-      prompt: { text: "frobnicate" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
-    const steered = ctx.calls.prompts[0]
-    assert.equal(steered.sessionID, "ses_test")
-    assert.equal(steered.delivery, "steer")
-    assert.ok(steered.text.startsWith("Usage: /opencode-mistral-vibe:config open"), "the usage names the open arg")
-  } finally {
-    await teardown()
-    delete process.env.FAKE_BRIDGE_SCENARIO
-  }
-})
-
-test("the config command: open discovers the active config and steers the opened path with the OPENCODE_CONFIG caveat", async () => {
-  const { _setConfigUxDeps } = await import("../src/configux.ts")
-  const projectDirectory = join(tmpdir(), "opencode-mock-project")
-  const found = join(projectDirectory, "opencode.json")
-  const spawned = []
-  _setConfigUxDeps({
-    exists: (path) => path === found,
-    platform: () => "linux",
-    spawn: (cmd, args, options) => {
-      spawned.push({ cmd, args, options })
-      const child = new EventEmitter()
-      child.unref = () => {}
-      queueMicrotask(() => child.emit("close"))
-      return child
-    },
-  })
-  const ctx = mockContext({ connection: CONNECTION, projectDirectory })
-  const teardown = await plugin.setup(ctx)
-  try {
-    await command(ctx, "opencode-mistral-vibe:config").execute({
-      sessionID: "ses_test",
-      prompt: { text: "open" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
-    const steered = ctx.calls.prompts[0]
-    assert.ok(steered.text.includes(found), "the exact discovered path is steered")
-    assert.ok(steered.text.includes("OPENCODE_CONFIG"), "the caveat is stated")
-    assert.ok(steered.text.includes("default app"), "the opener is the OS default app")
-    assert.equal(spawned.length, 1, "the opener spawned once")
-    assert.equal(spawned[0].cmd, "xdg-open", "the injected platform picks the linux opener")
-  } finally {
-    await teardown()
-    _setConfigUxDeps(undefined)
-    delete process.env.FAKE_BRIDGE_SCENARIO
-  }
-})
-
-test("the config command: open with no config file found steers the honest not-found", async () => {
-  const { _setConfigUxDeps } = await import("../src/configux.ts")
-  _setConfigUxDeps({ exists: () => false })
-  const ctx = mockContext({ connection: CONNECTION, projectDirectory: join(tmpdir(), "opencode-mock-none") })
-  const teardown = await plugin.setup(ctx)
-  try {
-    await command(ctx, "opencode-mistral-vibe:config").execute({
-      sessionID: "ses_test",
-      prompt: { text: "open" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
-    const steered = ctx.calls.prompts[0]
-    assert.ok(steered.text.includes("Could not find an OpenCode config file"), "the honest not-found")
-    assert.ok(steered.text.includes("OPENCODE_CONFIG"), "the override hint survives")
-  } finally {
-    await teardown()
-    _setConfigUxDeps(undefined)
-    delete process.env.FAKE_BRIDGE_SCENARIO
-  }
-})
-
-test("the config command: an opener spawn failure steers the found path and the real cause", async () => {
-  const { _setConfigUxDeps } = await import("../src/configux.ts")
-  const projectDirectory = join(tmpdir(), "opencode-mock-fail")
-  const found = join(projectDirectory, "opencode.json")
-  _setConfigUxDeps({
-    exists: (path) => path === found,
-    platform: () => "linux",
-    spawn: () => {
-      const child = new EventEmitter()
-      child.unref = () => {}
-      queueMicrotask(() => child.emit("error", Object.assign(new Error("spawn xdg-open ENOENT"), { code: "ENOENT" })))
-      return child
-    },
-  })
-  const ctx = mockContext({ connection: CONNECTION, projectDirectory })
-  const teardown = await plugin.setup(ctx)
-  try {
-    await command(ctx, "opencode-mistral-vibe:config").execute({
-      sessionID: "ses_test",
-      prompt: { text: "open" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
-    const steered = ctx.calls.prompts[0]
-    assert.ok(steered.text.includes(found), "the found path is steered")
-    assert.ok(steered.text.includes("could not open it with the OS default app"), "the launch failure names itself")
-    assert.ok(steered.text.includes("spawn xdg-open ENOENT"), "the real cause")
-    assert.ok(steered.text.includes("OPENCODE_CONFIG"), "the caveat survives the failure too")
-  } finally {
-    await teardown()
-    _setConfigUxDeps(undefined)
-    delete process.env.FAKE_BRIDGE_SCENARIO
-  }
-})
-
-test("the config command: a discovery probe error steers the real cause exactly once", async () => {
-  const { _setConfigUxDeps } = await import("../src/configux.ts")
-  _setConfigUxDeps({
-    exists: () => {
-      throw Object.assign(new Error("EACCES: probe refused"), { code: "EACCES" })
-    },
-  })
-  const ctx = mockContext({ connection: CONNECTION, projectDirectory: join(tmpdir(), "opencode-mock-error") })
-  const teardown = await plugin.setup(ctx)
-  try {
-    await command(ctx, "opencode-mistral-vibe:config").execute({
-      sessionID: "ses_test",
-      prompt: { text: "open" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer even when the discovery fails")
-    assert.ok(
-      ctx.calls.prompts[0].text.startsWith("The config-open instruction could not be assembled: "),
-      "the failure names itself",
-    )
-    assert.ok(ctx.calls.prompts[0].text.includes("EACCES: probe refused"), "the real cause")
-  } finally {
-    await teardown()
-    _setConfigUxDeps(undefined)
     delete process.env.FAKE_BRIDGE_SCENARIO
   }
 })
