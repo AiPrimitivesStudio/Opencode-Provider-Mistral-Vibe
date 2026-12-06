@@ -5,11 +5,8 @@ import { PACKAGE, VibeModel } from "./model.js"
 import { resolveConfig, validateNewAccountName, type Account } from "./config.js"
 import {
   buildAddInstruction,
-  buildConfigOpenSteer,
   buildRemoveInstruction,
   buildRenameInstruction,
-  discoverConfigFile,
-  openWithDefaultApp,
   parseAccountsArg,
   validateRename,
 } from "./configux.js"
@@ -645,14 +642,14 @@ export default Plugin.define({
           await steer(message)
         },
       })
-      // The config-ux commands (plan-config-ux-02-execution.md T2, citing D1/D3):
-      // both steer exactly ONE message and both are STEER-ONLY - the plugin
+      // The config-ux command (plan-config-ux-02-execution.md T2, citing D1/D3):
+      // it steers exactly ONE message and is STEER-ONLY - the plugin
       // never writes a config file, never touches a credential store and never
       // claims an account is live (ctx.options was resolved once at setup, so
       // any new account appears only after opencode reloads the edited config;
       // the agent performs the surgical comment-preserving edit under
-      // opencode's permission machinery). Every validation, discovery and
-      // launch failure steers its real cause inline (never-mask).
+      // opencode's permission machinery). Every validation failure steers its
+      // real cause inline (never-mask).
       editor.add({
         name: "opencode-mistral-vibe:accounts",
         description: "Add, remove or rename a Vibe account (agent-steered config edit)",
@@ -705,37 +702,6 @@ export default Plugin.define({
             }
           } catch (error) {
             message = `The accounts instruction could not be assembled: ${
-              error instanceof Error ? error.message : String(error)
-            }`
-          }
-          await steer(message)
-        },
-      })
-      editor.add({
-        name: "opencode-mistral-vibe:config",
-        description: "Open the active opencode config file with the OS default app",
-        execute: async (input) => {
-          const steer = (text: string) =>
-            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
-          let message: string
-          try {
-            if (input.prompt.text.trim() !== "open") {
-              message = `Usage: /opencode-mistral-vibe:config open - opens the active OpenCode config file with the OS default app.`
-            } else {
-              const path = await discoverConfigFile(ctx.location.project.directory)
-              if (path === undefined) {
-                message = buildConfigOpenSteer(undefined, false)
-              } else {
-                try {
-                  await openWithDefaultApp(path)
-                  message = buildConfigOpenSteer(path, true)
-                } catch (error) {
-                  message = buildConfigOpenSteer(path, false, error instanceof Error ? error.message : String(error))
-                }
-              }
-            }
-          } catch (error) {
-            message = `The config-open instruction could not be assembled: ${
               error instanceof Error ? error.message : String(error)
             }`
           }

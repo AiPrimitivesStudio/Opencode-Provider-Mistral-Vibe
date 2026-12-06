@@ -1,19 +1,14 @@
-import { spawn } from "node:child_process"
-import { access } from "node:fs/promises"
-import { homedir, platform as osPlatform } from "node:os"
-import { dirname, join, resolve } from "node:path"
 import { validateNewAccountName } from "./config.js"
 import type { AccountDraft } from "./config.js"
 import { originalStorePath } from "./accounts.js"
 
 // The config-ux command core: a PURE module behind the /opencode-mistral-vibe:accounts
-// and /opencode-mistral-vibe:config commands (plan-config-ux-02-execution.md T1,
-// citing D1/D2/D3 and A3). Mirrors src/report.ts: offline, injectable deps, never
-// thrown - the validation returns { ok: false, cause } with the REAL cause and the
-// async rejects carry theirs, so the command wiring steers it inline (never-mask).
-// The module is steer-only: it NEVER writes a config file and NEVER deletes a
-// credential store - the agent performs the surgical comment-preserving edit (and
-// any explicitly confirmed deletion) under opencode's permission machinery.
+// command (plan-config-ux-02-execution.md T1, citing D1/D2/D3). Mirrors src/report.ts:
+// offline, never thrown - the validation returns { ok: false, cause } with the REAL
+// cause, so the command wiring steers it inline (never-mask). The module is
+// steer-only: it NEVER writes a config file and NEVER deletes a credential store -
+// the agent performs the surgical comment-preserving edit (and any explicitly
+// confirmed deletion) under opencode's permission machinery.
 
 export type { AccountDraft } from "./config.js"
 
@@ -62,9 +57,6 @@ export function parseAccountsArg(
 // The exact D3 text (phase-1, block D3): byte-exact, never rewrapped.
 const RELOAD_RESTART =
   "OpenCode watches its config files and reloads them on save (config.updated); if the new provider does not appear in /connect after the reload, restart the OpenCode server (opencode service restart) - rapid double reloads can leave plugins unloaded (anomalyco/opencode#60229)"
-
-const OPENCODE_CONFIG_CAVEAT =
-  "Caveat: if the OpenCode server was launched with OPENCODE_CONFIG pointing at a custom file, that custom file - not this one - may be the active config; you can open the active one yourself."
 
 /**
  * Build the ONE add instruction (D3 (1)): the exact JSON fragment to append
@@ -147,18 +139,6 @@ export function buildRenameInstruction(
 }
 
 /**
- * Build the config-open steer (D3 (5)): the exact path opened, or the real
- * failure cause inline, always with the OPENCODE_CONFIG caveat (a custom
- * OPENCODE_CONFIG file may be the active one and can be opened itself).
- */
-export function buildConfigOpenSteer(path: string | undefined, opened: boolean, cause?: string): string {
-  if (path === undefined)
-    return `Could not find an OpenCode config file: ${cause ?? "no opencode.json or opencode.jsonc was found in the project directory tree (each directory checked directly and inside its .opencode folder, walking up) or in the global config directory"}. You can create one, or set OPENCODE_CONFIG to point at the active file and open that one.`
-  if (opened) return `Opened the OpenCode config file with the OS default app: ${path}. ${OPENCODE_CONFIG_CAVEAT}`
-  return `Found the OpenCode config file at ${path} but could not open it with the OS default app: ${cause ?? "the error was not reported"}. You can open that file yourself. ${OPENCODE_CONFIG_CAVEAT}`
-}
-
-/**
  * Validate a rename: the old name resolves case-insensitively (or by
  * provider id, the login-command matching at index.ts lines 408-410), the
  * new name passes validateNewAccountName against the OTHER accounts, and the
@@ -198,87 +178,4 @@ export function validateRename(
       credentials: account.credentials === undefined ? undefined : validated.draft.credentials,
     },
   }
-}
-
-/** Injectable reads for the discovery and the opener; every field falls back to its production default. */
-export interface ConfigUxDeps {
-  /** The child-process spawn (injected for tests). Default: the node:child_process spawn. */
-  spawn?: typeof spawn
-  /** Existence probe (injected for tests). Default: node:fs/promises access - ENOENT maps to false, other errors propagate. */
-  exists?: (path: string) => boolean | Promise<boolean>
-  /** The platform (injected for tests). Default: the node:os platform(). */
-  platform?: () => NodeJS.Platform
-}
-
-// Test seam (the _set* pattern, mirroring report.ts): substitute the spawn,
-// the existence probe and the platform so the suite stays offline.
-// `undefined` restores the production defaults.
-let seam: ConfigUxDeps | undefined
-export function _setConfigUxDeps(deps: ConfigUxDeps | undefined): void {
-  seam = deps
-}
-
-const existsDefault = async (path: string): Promise<boolean> => {
-  try {
-    await access(path)
-    return true
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return false
-    throw error
-  }
-}
-
-/** The config file names, in preference order (v2.4.2 discovery.ts has NO config.json candidate - that is v1-only). */
-const CONFIG_FILE_NAMES = ["opencode.json", "opencode.jsonc"] as const
-
-/**
- * Discover the active opencode config file with the v2.4.2-accurate heuristic:
- * walk up from startDir checking opencode.json/opencode.jsonc directly and
- * inside .opencode per directory (the direct file wins over the .opencode
- * file in the same directory), then the global config dir candidates
- * (~/.config/opencode), NO config.json candidate, else undefined. A real
- * probe error (anything but ENOENT) propagates so the wiring can steer the
- * real cause.
- */
-export async function discoverConfigFile(startDir: string, deps?: ConfigUxDeps): Promise<string | undefined> {
-  const exists = deps?.exists ?? seam?.exists ?? existsDefault
-  let dir = resolve(startDir)
-  for (;;) {
-    for (const name of CONFIG_FILE_NAMES) {
-      const candidate = join(dir, name)
-      if (await exists(candidate)) return candidate
-    }
-    for (const name of CONFIG_FILE_NAMES) {
-      const candidate = join(dir, ".opencode", name)
-      if (await exists(candidate)) return candidate
-    }
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  for (const name of CONFIG_FILE_NAMES) {
-    const candidate = join(homedir(), ".config", "opencode", name)
-    if (await exists(candidate)) return candidate
-  }
-  return undefined
-}
-
-/**
- * Open a file with the OS default app (the A3 opener matrix): win32
- * `cmd /c start "" <path>` (start is a cmd builtin, so cmd is required),
- * darwin `open`, linux `xdg-open`; detached + stdio ignore + unref, and the
- * error event rejects with the real cause (mirroring accounts.ts lines
- * 50-55).
- */
-export async function openWithDefaultApp(path: string, deps?: ConfigUxDeps): Promise<void> {
-  const spawnFn = deps?.spawn ?? seam?.spawn ?? spawn
-  const platformName = (deps?.platform ?? seam?.platform ?? osPlatform)()
-  const command = platformName === "win32" ? "cmd" : platformName === "darwin" ? "open" : "xdg-open"
-  const args = platformName === "win32" ? ["/c", "start", "", path] : [path]
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    const child = spawnFn(command, args, { detached: true, stdio: "ignore", windowsHide: true })
-    child.once("error", rejectPromise)
-    child.once("close", () => resolvePromise())
-    child.unref()
-  })
 }
