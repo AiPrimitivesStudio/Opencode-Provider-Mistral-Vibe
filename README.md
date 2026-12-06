@@ -41,7 +41,7 @@ Pick the line that matches your machine:
 - No hand-editing: `/opencode-mistral-vibe:accounts add Work` - the agent makes the one-line config entry, and the guided login follows once OpenCode reloads the config; `remove` and `rename` work the same way.
 - From two configured accounts on, a `mistral-vibe-auto` provider appears and picks the account per request - remaining budget first, rate-limit awareness second ([the details](docs/reference.md#auto-provider)).
 
-For a quick look at how things stand, `/opencode-mistral-vibe:status` shows every account's connection, budget and runtime health at a glance, `/opencode-mistral-vibe:models` lists each account's models with their costs, `/opencode-mistral-vibe:refresh` re-fetches the catalogs and budgets on demand, and `/opencode-mistral-vibe:doctor` diagnoses the setup and names every problem's real cause.
+For a quick look at how things stand, `/opencode-mistral-vibe:status` shows every account's connection, budget and runtime health at a glance, followed by the health probes - the version-vs-pin gate, each credential store's existence and parseability (never its content), the keyring backend import, a zero-spend bridge probe per account, and the diagnostics log's stat - naming every problem's real cause; `/opencode-mistral-vibe:models` lists each account's models with their costs, and `/opencode-mistral-vibe:refresh` re-fetches the catalogs and budgets on demand.
 
 ### Pinning a version
 

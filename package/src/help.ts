@@ -32,10 +32,9 @@ export const COMMAND_SUMMARY: readonly CommandSummaryEntry[] = [
   { name: "version", args: "", description: "the version report" },
   { name: "report", args: "[text]", description: "the bug-report handoff" },
   { name: "help", args: "", description: "this command" },
-  { name: "status", args: "", description: "the visibility snapshot" },
+  { name: "status", args: "", description: "the visibility snapshot with the health probes" },
   { name: "models", args: "", description: "the per-account model list with costs" },
   { name: "refresh", args: "", description: "on-demand catalog and budget refresh" },
-  { name: "doctor", args: "", description: "subsystem health checks" },
   {
     name: "accounts",
     args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new>",
