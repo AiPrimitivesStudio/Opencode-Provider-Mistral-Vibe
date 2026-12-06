@@ -140,10 +140,6 @@ The `accounts` option turns one plugin into several independent Vibe providers -
 
 OpenCode watches its config files and reloads them on save (config.updated); if the new provider does not appear in /connect after the reload, restart the OpenCode server (opencode service restart) - rapid double reloads can leave plugins unloaded (anomalyco/opencode#60229).
 
-### Opening the config file
-
-`/opencode-mistral-vibe:config open` finds the active OpenCode config file and opens it with the OS default app - the file the surgical edits above target. The discovery checks `opencode.json` / `opencode.jsonc` in each directory walking up from the project directory (directly and inside its `.opencode` folder, the direct file winning over the `.opencode` one in the same directory), then the global config directory. Caveat: if the OpenCode server was launched with `OPENCODE_CONFIG` pointing at a custom file, that custom file - not this one - may be the active config; you can open the active one yourself. If the discovery finds nothing or the launch fails, the command says so with the real cause - never masked.
-
 ### Credential file naming
 
 | Account        | Store                                                         |
