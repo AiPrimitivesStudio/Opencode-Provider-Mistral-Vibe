@@ -36,6 +36,12 @@ export const COMMAND_SUMMARY: readonly CommandSummaryEntry[] = [
   { name: "models", args: "", description: "the per-account model list with costs" },
   { name: "refresh", args: "", description: "on-demand catalog and budget refresh" },
   { name: "doctor", args: "", description: "subsystem health checks" },
+  {
+    name: "accounts",
+    args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new>",
+    description: "add, remove or rename a Vibe account (agent-steered config edit)",
+  },
+  { name: "config", args: "open", description: "open the active opencode config file with the OS default app" },
 ]
 
 /** The eight plugin options in display order; the defaults come from resolveConfig({}). */
