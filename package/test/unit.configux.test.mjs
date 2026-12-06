@@ -50,14 +50,24 @@ test("(2) parseAccountsArg: remove with and without --delete-credentials, flag p
   )
 })
 
-// (3) parse bare/unknown -> usage; add/remove/rename are the three verbs
-test("(3) parseAccountsArg: bare and unknown input steer usage; exactly the three D1 verbs are recognized", () => {
-  for (const text of ["", "   ", "frobnicate", "add", "remove", "rename", "remove Work --delete-credentials extra"]) {
+// (3) parse bare/unknown -> usage; add/remove/rename/login are the four verbs
+test("(3) parseAccountsArg: bare and unknown input steer usage; exactly the four verbs are recognized", () => {
+  for (const text of [
+    "",
+    "   ",
+    "frobnicate",
+    "add",
+    "remove",
+    "rename",
+    "login",
+    "remove Work --delete-credentials extra",
+  ]) {
     assert.deepEqual(parseAccountsArg(text, [work]), { verb: "usage" }, `"${text}" must steer usage`)
   }
   assert.equal(parseAccountsArg("add Work", []).verb, "add")
   assert.equal(parseAccountsArg("remove Work", []).verb, "remove")
   assert.equal(parseAccountsArg("rename Work Personal", []).verb, "rename")
+  assert.deepEqual(parseAccountsArg("login Work", [work]), { verb: "login", name: "Work" }, "login parses its name")
 })
 
 // (4) parse rename with two names and rename with one name -> usage
@@ -116,23 +126,31 @@ test("(6b) parseAccountsArg rename variants: ok, missing second name -> usage, u
   assert.deepEqual(parseAccountsArg("teleport Work Personal", []), { verb: "usage" })
 })
 
-// (7) buildAddInstruction content: exact fragment, surgical edit, reload-on-save, login chain, restart fallback
-test("(7) buildAddInstruction: exact fragment, surgical edit, pinned reload/restart wording, login chain", () => {
+// (7) buildAddInstruction content: exact fragment, surgical edit, reload-on-save, the launch-now chain, restart fallback
+test("(7) buildAddInstruction: exact fragment, surgical edit, pinned reload/restart wording, the launch-now chain", () => {
   const message = buildAddInstruction(work, ["Mistral Vibe"])
   assert.ok(message.includes('{ "name": "Work" }'), "the exact JSON fragment is named")
   assert.ok(message.includes("surgically"), "the edit is surgical")
   assert.ok(message.includes("preserve every comment"), "comments/JSONC survive the edit")
   assert.ok(message.includes("accounts"), "the accounts array is named")
   assert.ok(message.includes(RELOAD_RESTART), "the pinned D3 reload/restart wording appears verbatim")
-  assert.ok(message.includes("/opencode-mistral-vibe:login Work"), "the login chain is the ending instruction")
+  assert.ok(message.includes("launching now"), "the chain says the guided login is launching now")
+  assert.ok(
+    message.includes("already logged in"),
+    "the chain says the account appears already logged in after the reload",
+  )
+  assert.ok(!message.includes("/opencode-mistral-vibe:login "), "the removed standalone login command is never named")
   assert.ok(message.includes("Currently configured accounts: Mistral Vibe."), "the configured accounts are listed")
-  const order = ['{ "name": "Work" }', "reloads them on save", "/opencode-mistral-vibe:login Work"]
+  const order = ['{ "name": "Work" }', "reloads them on save", "launching now"]
   for (let index = 1; index < order.length; index++) {
     assert.ok(message.indexOf(order[index - 1]) < message.indexOf(order[index]), `${order[index - 1]} comes first`)
   }
   const idempotent = buildAddInstruction(work, ["Mistral Vibe", "work"])
   assert.ok(idempotent.includes("already configured"), "an already-configured name is recognized (D3 idempotent path)")
-  assert.ok(idempotent.includes("/opencode-mistral-vibe:login Work"), "the idempotent steer points at the login")
+  assert.ok(
+    idempotent.includes("/opencode-mistral-vibe:accounts login Work"),
+    "the idempotent steer points at the login verb",
+  )
   assert.ok(!idempotent.includes('{ "name": "Work" }'), "the idempotent steer carries no edit instruction")
   assert.ok(
     buildAddInstruction(work, []).includes("Currently configured accounts: none."),
@@ -226,7 +244,7 @@ test("(10) validateRename: unknown old, invalid new, old==new; ok resolves case-
     "the old name resolves case-insensitively; the draft carries the new derived store",
   )
   const byId = validateRename("mistral-vibe-personal", "Side", accounts)
-  assert.equal(byId.ok, true, "the old name also resolves by provider id (index.ts lines 408-410 pattern)")
+  assert.equal(byId.ok, true, "the old name also resolves by provider id (the command's name-or-id matching)")
   assert.equal(byId.account.name, "Personal")
   const mainRename = validateRename("Mistral Vibe", "Primary", accounts)
   assert.deepEqual(

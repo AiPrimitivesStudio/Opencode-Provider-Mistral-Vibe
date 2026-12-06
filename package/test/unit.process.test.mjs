@@ -119,12 +119,12 @@ test("resolvePython() uses the plugin-managed runtime when it exists", async () 
   configureRuntime({ base: root })
   try {
     assert.equal(await resolvePython(), join(dir, binDir, exeName))
-    // The hint is the plugin's /login command: it never names the vibe
-    // binary, even when the managed runtime exists (the D3 hint contract).
+    // The hint is the plugin's accounts login command: it never names the
+    // vibe binary, even when the managed runtime exists (the D3 hint contract).
     const [defaultAccount] = resolveConfig({}).accounts
-    assert.equal(vibeLoginHint(defaultAccount), "/opencode-mistral-vibe:login Mistral Vibe")
+    assert.equal(vibeLoginHint(defaultAccount), "/opencode-mistral-vibe:accounts login Mistral Vibe")
     const [namedAccount] = resolveConfig({ accounts: [{ name: "Work" }] }).accounts
-    assert.equal(vibeLoginHint(namedAccount), "/opencode-mistral-vibe:login Work")
+    assert.equal(vibeLoginHint(namedAccount), "/opencode-mistral-vibe:accounts login Work")
   } finally {
     baseline()
     rmSync(root, { recursive: true, force: true })

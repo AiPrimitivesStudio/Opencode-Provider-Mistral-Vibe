@@ -164,7 +164,11 @@ export default Plugin.define({
         })
         editor.method.update({
           integrationID: account.id,
-          method: { id: "vibe-login", type: "external", label: "Use Vibe login (/opencode-mistral-vibe:login)" },
+          method: {
+            id: "vibe-login",
+            type: "external",
+            label: `Use Vibe login (/opencode-mistral-vibe:accounts login ${account.name})`,
+          },
         })
       }
     })
@@ -236,6 +240,41 @@ export default Plugin.define({
         ),
       )
       return attempt
+    }
+    // The guided login's launch + confirmations - the accounts command's ONE
+    // action (its login verb, and its add verb which launches the sign-in for
+    // the derived draft account). onboardLogin runs `vibe --setup` with the
+    // file-keyring environment, polls until the account's store changed, and
+    // never touches anything else; every outcome confirms in the session.
+    const confirmLogin = (account: Account, steer: (text: string) => Promise<unknown>) => {
+      void onboardLogin(account).then(
+        async (result) => {
+          if (result === "completed") {
+            await steer(
+              account.main
+                ? `Main account "${account.name}" logged in. Reconnect it in /connect.`
+                : `Account "${account.name}" added - its credential is at ${account.credentials}. ` +
+                    `Reconnect "${account.name}" in /connect to load its models.`,
+            )
+            await refresh(account)
+          } else {
+            await steer(
+              account.main
+                ? `Timed out waiting for the login for "${account.name}". Nothing was changed. ` +
+                    `Run /opencode-mistral-vibe:accounts login ${account.name} again when ready.`
+                : `Timed out waiting for the login for "${account.name}". Nothing was changed - your current login was never touched. ` +
+                    `Run /opencode-mistral-vibe:accounts login ${account.name} again when ready.`,
+            )
+          }
+        },
+        (error: unknown) => {
+          void steer(
+            `${account.main ? "The login" : "The onboarding"} for "${account.name}" failed: ${
+              error instanceof Error ? error.message : String(error)
+            }. Nothing was changed.`,
+          )
+        },
+      )
     }
     // Refresh EVERY account's catalog - the path shared by the 30-minute tick
     // and the auto router's refresh-on-missing-model retry: allSettled,
@@ -382,9 +421,9 @@ export default Plugin.define({
     }
     // The on-demand version command: installed vs latest plus the upgrade
     // instructions, outside every gate (the user asked). Steered into the
-    // session like every opencode command. The guided onboarding command
-    // runs the PLUGIN-OWNED harvest (the user never edits credential files
-    // by hand): backup-by-copy -> user login -> harvest -> restore.
+    // session like every opencode command. Guided onboarding lives in the
+    // accounts command: its login verb, and its add verb's launch of the
+    // sign-in for the ad-hoc account the name derives.
     await ctx.command.transform((editor) => {
       editor.add({
         name: "opencode-mistral-vibe:version",
@@ -397,81 +436,6 @@ export default Plugin.define({
             text,
             delivery: input.delivery,
           })
-        },
-      })
-      editor.add({
-        name: "opencode-mistral-vibe:login",
-        description: "Add a Mistral Vibe account's login via the guided harvest",
-        execute: async (input) => {
-          const steer = (text: string) =>
-            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
-          const wanted = input.prompt.text.trim()
-          const names = config.accounts.map((account) => account.name).join(", ")
-          if (!wanted) {
-            await steer(`Usage: /opencode-mistral-vibe:login <account>. Configured accounts: ${names}.`)
-            return
-          }
-          const account = config.accounts.find(
-            (entry) => entry.name.toLowerCase() === wanted.toLowerCase() || entry.id === wanted,
-          )
-          if (!account) {
-            await steer(`Unknown account "${wanted}". Configured accounts: ${names}.`)
-            return
-          }
-          if (account.main) {
-            await steer(
-              `"${account.name}" is the main account. Running /opencode-mistral-vibe:login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin launches the setup with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`,
-            )
-            void onboardLogin(account).then(
-              async (result) => {
-                if (result === "completed") {
-                  await steer(`Main account "${account.name}" logged in. Reconnect it in /connect.`)
-                  await refresh(account)
-                } else {
-                  await steer(
-                    `Timed out waiting for the login for "${account.name}". Nothing was changed. ` +
-                      `Run /opencode-mistral-vibe:login ${account.name} again when ready.`,
-                  )
-                }
-              },
-              (error: unknown) => {
-                void steer(
-                  `The login for "${account.name}" failed: ${
-                    error instanceof Error ? error.message : String(error)
-                  }. Nothing was changed.`,
-                )
-              },
-            )
-            return
-          }
-          await steer(
-            `Adding "${account.name}". The browser is opening - sign in as the OTHER account. ` +
-              `The login is written DIRECTLY to ${account.credentials}: your current login is not touched ` +
-              `(no backup, no restore). Waiting up to 10 minutes - I will confirm here when the account is added.`,
-          )
-          void onboardLogin(account).then(
-            async (result) => {
-              if (result === "completed") {
-                await steer(
-                  `Account "${account.name}" added - its credential is at ${account.credentials}. ` +
-                    `Reconnect "${account.name}" in /connect to load its models.`,
-                )
-                await refresh(account)
-              } else {
-                await steer(
-                  `Timed out waiting for the login for "${account.name}". Nothing was changed - your current login was never touched. ` +
-                    `Run /opencode-mistral-vibe:login ${account.name} again when ready.`,
-                )
-              }
-            },
-            (error: unknown) => {
-              void steer(
-                `The onboarding for "${account.name}" failed: ${
-                  error instanceof Error ? error.message : String(error)
-                }. Nothing was changed.`,
-              )
-            },
-          )
         },
       })
       // The report command: collect the plugin-side diagnostics and steer ONE
@@ -622,16 +586,20 @@ export default Plugin.define({
         },
       })
       // The config-ux command (plan-config-ux-02-execution.md T2, citing D1/D3):
-      // it steers exactly ONE message and is STEER-ONLY - the plugin
-      // never writes a config file, never touches a credential store and never
-      // claims an account is live (ctx.options was resolved once at setup, so
-      // any new account appears only after opencode reloads the edited config;
-      // the agent performs the surgical comment-preserving edit under
-      // opencode's permission machinery). Every validation failure steers its
-      // real cause inline (never-mask).
+      // it steers exactly ONE instruction message. The remove/rename verbs and
+      // every config-edit instruction are STEER-ONLY - the plugin never writes
+      // a config file, never touches a credential store and never claims an
+      // account is live (ctx.options was resolved once at setup, so any new
+      // account appears only after opencode reloads the edited config; the
+      // agent performs the surgical comment-preserving edit under opencode's
+      // permission machinery). The login verb - and the add verb's launch -
+      // run the plugin's ONE action, the guided sign-in above. An unknown
+      // login name only PROPOSES creating the account: the acceptance gate IS
+      // the add command, the rejection is doing nothing. Every validation
+      // failure steers its real cause inline (never-mask).
       editor.add({
         name: "opencode-mistral-vibe:accounts",
-        description: "Add, remove or rename a Vibe account (agent-steered config edit)",
+        description: "Add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)",
         execute: async (input) => {
           const steer = (text: string) =>
             ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
@@ -641,12 +609,12 @@ export default Plugin.define({
             const names = config.accounts.map((account) => account.name)
             if (parsed.verb === "usage") {
               message =
-                `Usage: /opencode-mistral-vibe:accounts add <name> | remove <name> [--delete-credentials] | rename <old> <new>. ` +
+                `Usage: /opencode-mistral-vibe:accounts add <name> | remove <name> [--delete-credentials] | rename <old> <new> | login <name>. ` +
                 `Configured accounts: ${names.join(", ")}.`
             } else if (parsed.verb === "add") {
               // The D3 idempotent path lives in the builder: an already
               // configured name (matched case-insensitively or by provider id,
-              // the login-command pattern) steers the no-edit login pointer.
+              // the command's own pattern) steers the no-edit login pointer.
               const existing = config.accounts.find(
                 (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
               )
@@ -654,9 +622,17 @@ export default Plugin.define({
                 message = buildAddInstruction(existing, names)
               } else {
                 const validated = validateNewAccountName(parsed.name, config.accounts)
-                message = validated.ok
-                  ? buildAddInstruction(validated.draft, names)
-                  : `The account cannot be added: ${validated.cause}`
+                if (validated.ok) {
+                  message = buildAddInstruction(validated.draft, names)
+                  // The ad-hoc account derived from the name: onboardLogin
+                  // needs no config entry (the store path derives from the
+                  // name), so the guided sign-in launches NOW and the account
+                  // appears in /connect already logged in once the config
+                  // reloads. A command-created account is never the main one.
+                  confirmLogin({ ...validated.draft, main: false }, steer)
+                } else {
+                  message = `The account cannot be added: ${validated.cause}`
+                }
               }
             } else if (parsed.verb === "remove") {
               const account = config.accounts.find(
@@ -668,6 +644,28 @@ export default Plugin.define({
                   : buildRemoveInstruction(account.name, account, {
                       deleteCredentials: parsed.deleteCredentials,
                     })
+            } else if (parsed.verb === "login") {
+              // The former standalone login command, as a verb: the same
+              // case-insensitive lookup by name or provider id, the same
+              // main/named steers, the same guided sign-in launch below.
+              const account = config.accounts.find(
+                (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
+              )
+              if (account === undefined) {
+                message =
+                  `Account "${parsed.name}" is not configured. Creating it means: the agent adds the one-line ` +
+                  "`accounts` entry to your opencode config (you approve the edit under OpenCode's permission gate), " +
+                  "and the guided browser sign-in follows. " +
+                  `Accept by running: /opencode-mistral-vibe:accounts add ${parsed.name} - it performs both. ` +
+                  "Reject by doing nothing - nothing has been changed."
+              } else {
+                message = account.main
+                  ? `"${account.name}" is the main account. Running /opencode-mistral-vibe:accounts login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin launches the setup with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`
+                  : `Adding "${account.name}". The browser is opening - sign in as the OTHER account. ` +
+                    `The login is written DIRECTLY to ${account.credentials}: your current login is not touched ` +
+                    `(no backup, no restore). Waiting up to 10 minutes - I will confirm here when the account is added.`
+                confirmLogin(account, steer)
+              }
             } else {
               const validated = validateRename(parsed.oldName, parsed.newName, config.accounts)
               message = validated.ok

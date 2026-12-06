@@ -28,7 +28,6 @@ export interface OptionSummaryEntry {
 
 /** The commands that exist today, in display order. New commands must be added here. */
 export const COMMAND_SUMMARY: readonly CommandSummaryEntry[] = [
-  { name: "login", args: "<account>", description: "the guided account onboarding" },
   { name: "version", args: "", description: "the version report" },
   { name: "report", args: "[text]", description: "the bug-report handoff" },
   { name: "help", args: "", description: "this command" },
@@ -37,8 +36,8 @@ export const COMMAND_SUMMARY: readonly CommandSummaryEntry[] = [
   { name: "refresh", args: "", description: "on-demand catalog and budget refresh" },
   {
     name: "accounts",
-    args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new>",
-    description: "add, remove or rename a Vibe account (agent-steered config edit)",
+    args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new> | login <name>",
+    description: "add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)",
   },
 ]
 

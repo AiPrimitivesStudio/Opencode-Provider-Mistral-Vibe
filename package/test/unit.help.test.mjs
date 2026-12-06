@@ -13,16 +13,14 @@ const HEADER_OK = "opencode-mistral-vibe help - installed version 1.2.3"
 const FOOTER = "The commands above are the plugin's complete surface - run the one that fits your task."
 
 const COMMAND_LINES = [
-  "/opencode-mistral-vibe:login <account> - the guided account onboarding",
   "/opencode-mistral-vibe:version - the version report",
   "/opencode-mistral-vibe:report [text] - the bug-report handoff",
   "/opencode-mistral-vibe:help - this command",
 ]
 
 // (1) the three static constants
-test("COMMAND_SUMMARY lists exactly the eight live commands; OPTIONS_SUMMARY exactly the eight options", () => {
+test("COMMAND_SUMMARY lists exactly the seven live commands; OPTIONS_SUMMARY exactly the eight options", () => {
   assert.deepEqual(COMMAND_SUMMARY, [
-    { name: "login", args: "<account>", description: "the guided account onboarding" },
     { name: "version", args: "", description: "the version report" },
     { name: "report", args: "[text]", description: "the bug-report handoff" },
     { name: "help", args: "", description: "this command" },
@@ -31,8 +29,8 @@ test("COMMAND_SUMMARY lists exactly the eight live commands; OPTIONS_SUMMARY exa
     { name: "refresh", args: "", description: "on-demand catalog and budget refresh" },
     {
       name: "accounts",
-      args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new>",
-      description: "add, remove or rename a Vibe account (agent-steered config edit)",
+      args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new> | login <name>",
+      description: "add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)",
     },
   ])
   assert.deepEqual(

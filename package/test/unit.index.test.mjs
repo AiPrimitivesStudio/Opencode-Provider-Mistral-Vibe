@@ -183,7 +183,7 @@ test("refresh marks the connection needs_auth when no model is authenticated", a
   }
 })
 
-test("needs_auth names the plugin's /login command and the account, never the binary", async () => {
+test("needs_auth names the plugin's accounts login command and the account, never the binary", async () => {
   const root = join(tmpdir(), `vibe-hint-${process.pid}`)
   const dir = join(root, "3.1.3")
   const binDir = process.platform === "win32" ? "Scripts" : "bin"
@@ -201,8 +201,8 @@ test("needs_auth names the plugin's /login command and the account, never the bi
     const message = ctx.calls.status.at(-1).status.message
     assert.match(message, /not logged in/)
     assert.ok(
-      message.includes("/opencode-mistral-vibe:login Mistral Vibe"),
-      `the needs_auth message must name the plugin's /login command with the account, got: ${message}`,
+      message.includes("/opencode-mistral-vibe:accounts login Mistral Vibe"),
+      `the needs_auth message must name the accounts login command with the account, got: ${message}`,
     )
     assert.ok(
       !message.includes(join(dir, binDir, vibe)) && !message.includes("vibe --setup"),
@@ -484,103 +484,6 @@ test("the sdk hook routes each provider's models to its own account's executor",
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
-  }
-})
-
-test("the opencode-mistral-vibe:login command launches the setup itself for a named account", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
-  let reads = 0
-  const launches = []
-  _setLoginDeps({
-    pollMs: 1,
-    timeoutMs: 50,
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
-    launch: async (binary, env) => {
-      launches.push({ binary, env })
-    },
-    read: async () => (reads++ === 0 ? "OLD-LOGIN" : "NEW-LOGIN"),
-  })
-  try {
-    const ctx = mockContext({
-      connection: CONNECTION,
-      options: {
-        python: vibePython(),
-        accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }],
-      },
-    })
-    const teardown = await plugin.setup(ctx)
-    try {
-      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:login")
-      assert.ok(command, "the guided login command is registered")
-      await command.execute({ sessionID: "ses_test", prompt: { text: "Work" }, delivery: "steer" })
-      assert.ok(ctx.calls.prompts.length >= 1, "the command steers its guidance into the session")
-      assert.ok(ctx.calls.prompts[0].text.includes("browser"), "the guidance says the browser is opening")
-      assert.ok(!/backed up/.test(ctx.calls.prompts[0].text), "no backup language - nothing is backed up")
-      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
-      assert.match(ctx.calls.prompts.at(-1).text, /added/, "the completion message lands in the session")
-      assert.equal(launches.length, 1, "the plugin launched the setup ITSELF (the Windows #841 fix)")
-      const env = launches[0].env
-      assert.equal(env.VIBE_CLI_OIDC_ENABLED, "1")
-      assert.equal(
-        env.PYTHON_KEYRING_BACKEND,
-        "vibe_file_keyring.FileKeyring",
-        "the file keyring is selected (bug #841)",
-      )
-      assert.ok(
-        (env.PYTHONPATH ?? "").includes("src"),
-        "the keyring backend is importable from the plugin's own src directory",
-      )
-      assert.ok(
-        (env.VIBE_FILE_KEYRING_PATH ?? "").includes("file_keyring.work.json"),
-        "the login writes DIRECTLY to the Work account's store",
-      )
-    } finally {
-      await teardown()
-      delete process.env.FAKE_BRIDGE_SCENARIO
-    }
-  } finally {
-    _setLoginDeps(undefined)
-  }
-})
-
-test("the login command onboards the main account into the original store (no VIBE_FILE_KEYRING_PATH)", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
-  let reads = 0
-  const launches = []
-  _setLoginDeps({
-    pollMs: 1,
-    timeoutMs: 50,
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
-    launch: async (binary, env) => {
-      launches.push({ binary, env })
-    },
-    read: async () => (reads++ === 0 ? "OLD-LOGIN" : "NEW-LOGIN"),
-  })
-  try {
-    const ctx = mockContext({
-      connection: CONNECTION,
-      options: { python: vibePython(), accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }] },
-    })
-    const teardown = await plugin.setup(ctx)
-    try {
-      const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:login")
-      await command.execute({ sessionID: "ses_test", prompt: { text: "Mistral Vibe" }, delivery: "steer" })
-      assert.match(ctx.calls.prompts[0].text, /main account/, "the main account is named")
-      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
-      assert.match(ctx.calls.prompts.at(-1).text, /logged in/, "the main account completes")
-      assert.equal(launches.length, 1)
-      assert.equal(launches[0].env.VIBE_FILE_KEYRING_PATH, undefined, "the main account logs into the ORIGINAL store")
-      assert.equal(
-        launches[0].env.PYTHON_KEYRING_BACKEND,
-        "vibe_file_keyring.FileKeyring",
-        "the #841 fix applies to the main account too",
-      )
-    } finally {
-      await teardown()
-      delete process.env.FAKE_BRIDGE_SCENARIO
-    }
-  } finally {
-    _setLoginDeps(undefined)
   }
 })
 
@@ -928,14 +831,13 @@ test("the tick's refresh failures log the real cause and never break the tick", 
 const REPORT_DESCRIPTION =
   "Collect plugin diagnostics (version, platform, account statuses, log pointers) and steer the agent to draft a GitHub bug report for your approval."
 
-test("the report command registers beside version/login with the D1 name and description", async () => {
+test("the report command registers beside version with the D1 name and description", async () => {
   const ctx = mockContext({ connection: CONNECTION })
   const teardown = await plugin.setup(ctx)
   try {
     const names = ctx.calls.commands.map((definition) => definition.name)
     assert.deepEqual(names, [
       "opencode-mistral-vibe:version",
-      "opencode-mistral-vibe:login",
       "opencode-mistral-vibe:report",
       "opencode-mistral-vibe:help",
       "opencode-mistral-vibe:status",
@@ -1015,7 +917,7 @@ test("an assembly failure steers exactly ONE message carrying the real error", a
 
 const HELP_DESCRIPTION = "Show the plugin's commands, options summary and documentation links"
 
-test("the help command registers beside version/login/report with the plan name and description", async () => {
+test("the help command registers beside version/report with the plan name and description", async () => {
   const ctx = mockContext({ connection: CONNECTION })
   const teardown = await plugin.setup(ctx)
   try {
@@ -1063,8 +965,8 @@ test("the registered commands and the help content stay in sync (both directions
     const helpText = ctx.calls.prompts[0].text
     const listed = [...helpText.matchAll(/^\/opencode-mistral-vibe:(\S+)/gm)].map((match) => match[1])
     const registered = ctx.calls.commands.map((definition) => definition.name.replace("opencode-mistral-vibe:", ""))
-    assert.equal(registered.length, 8, "eight commands are registered")
-    assert.equal(COMMAND_SUMMARY.length, 8, "COMMAND_SUMMARY lists exactly eight entries")
+    assert.equal(registered.length, 7, "seven commands are registered")
+    assert.equal(COMMAND_SUMMARY.length, 7, "COMMAND_SUMMARY lists exactly seven entries")
     assert.deepEqual(
       [...listed].sort(),
       [...registered].sort(),
@@ -1459,11 +1361,13 @@ test("a failed budget refresh surfaces its real cause in the summary and the com
 })
 
 // --- the config-ux command (plan-config-ux-02-execution.md T2, citing D1/D3) ---
-// It steers exactly ONE message and is STEER-ONLY - the plugin never writes a
-// config file and never deletes a credential store - every case below runs
-// fully offline through the mockContext seam.
+// It steers exactly ONE instruction message and is STEER-ONLY - the plugin
+// never writes a config file and never deletes a credential store; the login
+// verb and the add verb's launch run the guided sign-in (the plugin's ONE
+// action) through the _setLoginDeps seam - every case below runs fully
+// offline through the mockContext seam.
 
-const ACCOUNTS_DESCRIPTION = "Add, remove or rename a Vibe account (agent-steered config edit)"
+const ACCOUNTS_DESCRIPTION = "Add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)"
 
 // The pinned D3 reload/restart wording (byte-exact, never rewrapped).
 const RELOAD_RESTART =
@@ -1478,19 +1382,19 @@ const accountsContext = () =>
     options: { python: vibePython(), accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }] },
   })
 
-test("the accounts command registers beside the seven with the D1 description", async () => {
+test("the accounts command registers beside the six with the merged description", async () => {
   const ctx = accountsContext()
   const teardown = await plugin.setup(ctx)
   try {
     assert.equal(command(ctx, "opencode-mistral-vibe:accounts").description, ACCOUNTS_DESCRIPTION)
-    assert.equal(ctx.calls.commands.length, 8, "eight commands are registered in total")
+    assert.equal(ctx.calls.commands.length, 7, "seven commands are registered in total")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
   }
 })
 
-test("the accounts command: a bare run steers ONE usage message listing all three verbs and the configured accounts", async () => {
+test("the accounts command: a bare run steers ONE usage message listing all four verbs and the configured accounts", async () => {
   const ctx = accountsContext()
   const teardown = await plugin.setup(ctx)
   try {
@@ -1505,9 +1409,9 @@ test("the accounts command: a bare run steers ONE usage message listing all thre
     assert.equal(steered.delivery, "steer")
     assert.ok(
       steered.text.includes(
-        "Usage: /opencode-mistral-vibe:accounts add <name> | remove <name> [--delete-credentials] | rename <old> <new>.",
+        "Usage: /opencode-mistral-vibe:accounts add <name> | remove <name> [--delete-credentials] | rename <old> <new> | login <name>.",
       ),
-      "the usage lists all three verbs with the D1 arg shape",
+      "the usage lists all four verbs with the D1 arg shape",
     )
     assert.ok(steered.text.includes("Configured accounts: Mistral Vibe, Work."), "the configured accounts are listed")
   } finally {
@@ -1516,50 +1420,100 @@ test("the accounts command: a bare run steers ONE usage message listing all thre
   }
 })
 
-test("the accounts command: add with a new name steers ONE add instruction with the reload wording and the login chain", async () => {
-  const ctx = accountsContext()
-  const teardown = await plugin.setup(ctx)
+test("the accounts command: add with a new name steers the instruction AND launches the guided sign-in for the derived draft", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const launches = []
+  _setLoginDeps({
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async (binary, env) => {
+      launches.push({ binary, env })
+      // Never resolves: the launch call IS the assertion, and no completion
+      // steer can race the single-instruction assertion below.
+      await new Promise(() => {})
+    },
+    read: async () => "EMPTY-STORE",
+  })
   try {
-    await command(ctx, "opencode-mistral-vibe:accounts").execute({
-      sessionID: "ses_test",
-      prompt: { text: "add Studio" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
-    const steered = ctx.calls.prompts[0]
-    assert.equal(steered.sessionID, "ses_test")
-    assert.equal(steered.delivery, "steer")
-    assert.ok(steered.text.includes('{ "name": "Studio" }'), "the exact JSON fragment for the surgical edit")
-    assert.ok(steered.text.includes("surgically"), "the edit is surgical and comment-preserving")
-    assert.ok(steered.text.includes(RELOAD_RESTART), "the pinned D3 reload/restart wording appears verbatim")
-    assert.ok(steered.text.includes("/opencode-mistral-vibe:login Studio"), "the login chain follows the reload")
-    assert.ok(!steered.text.includes("is already configured"), "a new name is not the idempotent path")
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "add Studio" },
+        delivery: "steer",
+      })
+      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation (the instruction)")
+      const steered = ctx.calls.prompts[0]
+      assert.equal(steered.sessionID, "ses_test")
+      assert.equal(steered.delivery, "steer")
+      assert.ok(steered.text.includes('{ "name": "Studio" }'), "the exact JSON fragment for the surgical edit")
+      assert.ok(steered.text.includes("surgically"), "the edit is surgical and comment-preserving")
+      assert.ok(steered.text.includes(RELOAD_RESTART), "the pinned D3 reload/restart wording appears verbatim")
+      assert.ok(steered.text.includes("launching now"), "the chain says the guided login is launching now")
+      assert.ok(
+        steered.text.includes("already logged in"),
+        "the chain says the account appears in /connect already logged in after the reload",
+      )
+      assert.ok(
+        !steered.text.includes("/opencode-mistral-vibe:login "),
+        "the removed standalone login command is never named",
+      )
+      assert.ok(!steered.text.includes("is already configured"), "a new name is not the idempotent path")
+      assert.equal(launches.length, 1, "the add verb launches the guided sign-in immediately")
+      assert.equal(launches[0].env.VIBE_CLI_OIDC_ENABLED, "1")
+      assert.equal(launches[0].env.PYTHON_KEYRING_BACKEND, "vibe_file_keyring.FileKeyring")
+      assert.equal(
+        launches[0].env.VIBE_FILE_KEYRING_PATH,
+        STORE_STUDIO,
+        "onboardLogin got the AD-HOC account derived from the name (its own store)",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
   } finally {
-    await teardown()
-    delete process.env.FAKE_BRIDGE_SCENARIO
+    _setLoginDeps(undefined)
   }
 })
 
-test("the accounts command: add with an already-configured name steers the no-edit login pointer (D3 idempotent)", async () => {
-  const ctx = accountsContext()
-  const teardown = await plugin.setup(ctx)
+test("the accounts command: add with an already-configured name steers the accounts-login pointer and never launches", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const launches = []
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 20,
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async (binary, env) => {
+      launches.push({ binary, env })
+    },
+    read: async () => "UNCHANGED",
+  })
   try {
-    await command(ctx, "opencode-mistral-vibe:accounts").execute({
-      sessionID: "ses_test",
-      prompt: { text: "add work" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
-    const steered = ctx.calls.prompts[0]
-    assert.ok(steered.text.includes("already configured"), "the idempotent path is recognized")
-    assert.ok(
-      steered.text.includes("/opencode-mistral-vibe:login Work"),
-      "the steer points at the guided login for the configured name",
-    )
-    assert.ok(!steered.text.includes('{ "name"'), "the no-edit path carries no edit instruction")
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "add work" },
+        delivery: "steer",
+      })
+      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+      const steered = ctx.calls.prompts[0]
+      assert.ok(steered.text.includes("already configured"), "the idempotent path is recognized")
+      assert.ok(
+        steered.text.includes("/opencode-mistral-vibe:accounts login Work"),
+        "the steer points at the login verb for the configured name",
+      )
+      assert.ok(!steered.text.includes('{ "name"'), "the no-edit path carries no edit instruction")
+      await sleep(50)
+      assert.equal(ctx.calls.prompts.length, 1, "no follow-up steer arrives")
+      assert.equal(launches.length, 0, "the idempotent path does NOT launch the guided sign-in")
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
   } finally {
-    await teardown()
-    delete process.env.FAKE_BRIDGE_SCENARIO
+    _setLoginDeps(undefined)
   }
 })
 
@@ -1708,5 +1662,242 @@ test("an accounts assembly failure steers exactly ONE message carrying the real 
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+// --- the accounts command's login verb (the merged former login command) ---
+
+test("the accounts command: login with a named account launches the guided sign-in into its own store", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  let reads = 0
+  const launches = []
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 50,
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async (binary, env) => {
+      launches.push({ binary, env })
+    },
+    read: async () => (reads++ === 0 ? "OLD-LOGIN" : "NEW-LOGIN"),
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "login Work" },
+        delivery: "steer",
+      })
+      assert.ok(ctx.calls.prompts.length >= 1, "the command steers its guidance into the session")
+      assert.ok(ctx.calls.prompts[0].text.includes("browser"), "the guidance says the browser is opening")
+      assert.ok(!/backed up/.test(ctx.calls.prompts[0].text), "no backup language - nothing is backed up")
+      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      assert.match(ctx.calls.prompts.at(-1).text, /added/, "the completion message lands in the session")
+      assert.equal(launches.length, 1, "the plugin launched the setup ITSELF (the Windows #841 fix)")
+      const env = launches[0].env
+      assert.equal(env.VIBE_CLI_OIDC_ENABLED, "1")
+      assert.equal(
+        env.PYTHON_KEYRING_BACKEND,
+        "vibe_file_keyring.FileKeyring",
+        "the file keyring is selected (bug #841)",
+      )
+      assert.ok(
+        (env.PYTHONPATH ?? "").includes("src"),
+        "the keyring backend is importable from the plugin's own src directory",
+      )
+      assert.ok(
+        (env.VIBE_FILE_KEYRING_PATH ?? "").includes("file_keyring.work.json"),
+        "the login writes DIRECTLY to the Work account's store",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+  }
+})
+
+test("the accounts command: login with the main account onboards into the original store (no VIBE_FILE_KEYRING_PATH)", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  let reads = 0
+  const launches = []
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 50,
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async (binary, env) => {
+      launches.push({ binary, env })
+    },
+    read: async () => (reads++ === 0 ? "OLD-LOGIN" : "NEW-LOGIN"),
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "login Mistral Vibe" },
+        delivery: "steer",
+      })
+      assert.match(ctx.calls.prompts[0].text, /main account/, "the main account is named")
+      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      assert.match(ctx.calls.prompts.at(-1).text, /logged in/, "the main account completes")
+      assert.equal(launches.length, 1)
+      assert.equal(launches[0].env.VIBE_FILE_KEYRING_PATH, undefined, "the main account logs into the ORIGINAL store")
+      assert.equal(
+        launches[0].env.PYTHON_KEYRING_BACKEND,
+        "vibe_file_keyring.FileKeyring",
+        "the #841 fix applies to the main account too",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+  }
+})
+
+test("the accounts command: login with an unknown name steers the creation proposal and never launches the sign-in", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const launches = []
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 20,
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async (binary, env) => {
+      launches.push({ binary, env })
+    },
+    read: async () => "UNCHANGED",
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "login Ghost" },
+        delivery: "steer",
+      })
+      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+      const steered = ctx.calls.prompts[0]
+      assert.ok(steered.text.includes('Account "Ghost" is not configured'), "the unknown account is named")
+      assert.ok(
+        steered.text.includes("/opencode-mistral-vibe:accounts add Ghost"),
+        "the proposal names the accept command (the add verb performs both)",
+      )
+      assert.ok(
+        steered.text.includes("nothing has been changed"),
+        "the reject path is doing nothing and the message says so",
+      )
+      await sleep(50)
+      assert.equal(ctx.calls.prompts.length, 1, "no follow-up steer arrives - the proposal is the whole answer")
+      assert.equal(launches.length, 0, "a proposal must NOT launch the guided sign-in")
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+  }
+})
+
+test("the accounts command: a timed-out login steers the timeout confirmation pointing at the login verb", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 30,
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async () => {},
+    read: async () => "UNCHANGED",
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "login Work" },
+        delivery: "steer",
+      })
+      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      assert.match(ctx.calls.prompts.at(-1).text, /Timed out waiting for the login for "Work"/, "the timeout is stated")
+      assert.match(
+        ctx.calls.prompts.at(-1).text,
+        /Run \/opencode-mistral-vibe:accounts login Work again when ready\./,
+        "the re-run pointer names the login verb",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+  }
+})
+
+test("the accounts command: a failed guided login steers the real cause and changes nothing (named account)", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  _setLoginDeps({
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async () => {
+      throw new Error("spawn exploded")
+    },
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "login Work" },
+        delivery: "steer",
+      })
+      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      assert.match(
+        ctx.calls.prompts.at(-1).text,
+        /The onboarding for "Work" failed: spawn exploded\. Nothing was changed\./,
+        "the real cause and the no-change guarantee steer together",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+  }
+})
+
+test("the accounts command: a failed guided login steers the real cause and changes nothing (main account)", async () => {
+  const { _setLoginDeps } = await import("../src/accounts.ts")
+  _setLoginDeps({
+    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    launch: async () => {
+      throw new Error("spawn exploded")
+    },
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "login Mistral Vibe" },
+        delivery: "steer",
+      })
+      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      assert.match(
+        ctx.calls.prompts.at(-1).text,
+        /The login for "Mistral Vibe" failed: spawn exploded\. Nothing was changed\./,
+        "the main account's real cause and the no-change guarantee steer together",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
   }
 })

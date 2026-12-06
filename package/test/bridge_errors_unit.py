@@ -52,7 +52,7 @@ def main():
     check("mentions MISTRAL_API_KEY", "MISTRAL_API_KEY" in message, message)
     check("mentions VIBE_CLI_OIDC_ENABLED", "VIBE_CLI_OIDC_ENABLED" in message, message)
     check("mentions keyring backend", "keyring" in message.lower(), message)
-    check("still actionable", "/opencode-mistral-vibe:login <account>" in message, message)
+    check("still actionable", "/opencode-mistral-vibe:accounts login <account>" in message, message)
 
     # 5. The crash path must emit the real error even when the diagnostics
     #    dump cannot be written, and the dump itself must be redacted.
@@ -180,7 +180,9 @@ def main():
         message = bridge.no_credential_message()
         check("no-credential message names the account store", "file_keyring.work.json" in message, message)
         check(
-            "account store message keeps the /login hint", "/opencode-mistral-vibe:login <account>" in message, message
+            "account store message keeps the login hint",
+            "/opencode-mistral-vibe:accounts login <account>" in message,
+            message,
         )
     finally:
         if _original15 is None:

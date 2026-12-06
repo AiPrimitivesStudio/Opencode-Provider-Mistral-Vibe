@@ -103,7 +103,7 @@ def no_credential_message():
         f"No Mistral credential available. Checked - MISTRAL_API_KEY env: {api_key}; "
         f"VIBE_CLI_OIDC_ENABLED: {oidc}; Python keyring backend: {backend} "
         f"(stored Vibe login: not found).{store_note} "
-        "Run /opencode-mistral-vibe:login <account> in OpenCode to sign in to the Vibe plan, then retry; "
+        "Run /opencode-mistral-vibe:accounts login <account> in OpenCode to sign in to the Vibe plan, then retry; "
         "a bare `vibe --setup` cannot store the login this plugin reads (see docs/reference.md#manual-login)."
     )
 
