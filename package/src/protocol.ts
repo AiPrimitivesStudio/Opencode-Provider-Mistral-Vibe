@@ -18,6 +18,9 @@ export const Catalog = z.object({
       efforts: z.array(z.string()),
       authenticated: z.boolean(),
       hidden: z.boolean().optional(),
+      // False marks an entry the bridge merged from the account's own
+      // /v1/models list; the plan's curated entries carry no flag at all.
+      curated: z.boolean().optional(),
       // Live USD-per-1M-token price fetched by the bridge (models.dev, mirroring
       // mistral.ai/pricing), matched by id or catalog alias. Absent when the
       // model has no known live price - never a static fallback.
