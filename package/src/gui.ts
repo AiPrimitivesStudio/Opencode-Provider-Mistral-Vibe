@@ -1,6 +1,6 @@
 import { createKeyed, Plugin } from "@opencode/plugin/gui"
 import { Schema } from "effect"
-import { resolveConfig } from "./config.js"
+import { resolveConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 import { checkUpdate, markNotified, pluginVersion, shouldNotify, type UpdateState } from "./update.js"
 
 // The GUI part of the plugin (the ./gui-experimental bundle): the new-version

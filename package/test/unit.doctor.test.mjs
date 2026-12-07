@@ -15,7 +15,7 @@ import { vibePython } from "./helpers.mjs"
 const { collectStatus, buildStatusMessage, probeStore, probeBackend, probeBridge, probeLog, _setStatusDeps } =
   await import("../src/status.ts")
 const { LOG_POINTERS } = await import("../src/report.ts")
-const { REQUIRED_VIBE_VERSION, _setProbedVersion } = await import("../src/runtime.ts")
+const { REQUIRED_VIBE_VERSION, _setProbedVersion } = await import("@aiprimitivesstudio/mistral-vibe-runtime/runtime")
 
 const MANAGED = "C:/managed/3.1.3/Scripts/python.exe"
 const TEST_PYTHON = "C:/runtime/Scripts/python.exe"
@@ -254,8 +254,8 @@ test("the bridge probe sits behind the seam: source, authenticated count, the no
 })
 
 test("the real bridge probe returns the fake bridge's catalog source and authenticated count (offline fixture)", async () => {
-  const { configure } = await import("../src/process.ts")
-  const { resolveConfig } = await import("../src/config.ts")
+  const { configure } = await import("@aiprimitivesstudio/mistral-vibe-runtime/process")
+  const { resolveConfig } = await import("@aiprimitivesstudio/mistral-vibe-runtime/config")
   configure({
     bridge: fileURLToPath(new URL("./fixtures/fake-bridge.py", import.meta.url)),
     config: resolveConfig({ python: vibePython() }),
@@ -272,8 +272,8 @@ test("the real bridge probe returns the fake bridge's catalog source and authent
 })
 
 test("a failing real bridge probe renders its real cause through the collect path", async () => {
-  const { configure } = await import("../src/process.ts")
-  const { resolveConfig } = await import("../src/config.ts")
+  const { configure } = await import("@aiprimitivesstudio/mistral-vibe-runtime/process")
+  const { resolveConfig } = await import("@aiprimitivesstudio/mistral-vibe-runtime/config")
   configure({
     bridge: fileURLToPath(new URL("./fixtures/fake-bridge.py", import.meta.url)),
     config: resolveConfig({ python: "Z:/not-a-real/python.exe" }),
