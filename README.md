@@ -14,7 +14,7 @@ Bug reports, feedback and feature requests: [open an issue](https://github.com/A
 On the machine running the OpenCode server:
 
 ```sh
-opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe
+opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@latest
 ```
 
 or straight from the GitHub repository:
@@ -22,6 +22,8 @@ or straight from the GitHub repository:
 ```sh
 opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#main::path:package"
 ```
+
+`@latest` rides the newest release, and opencode's update check (about every 24 hours) takes new versions on its own; a pinned version never moves on its own - it changes only when you edit the install spec (see [Pinning a version](#pinning-a-version)).
 
 ### 2. Sign in
 
@@ -46,7 +48,7 @@ Upgrading from an earlier version of this plugin? Your existing login keeps work
 
 ### Pinning a version
 
-Install from a tag (`#v1.1.0::path:package`) to stay on it until `opencode plugin update`, or ride the newest with `#latest` - it moves with every release. `#main` follows the branch.
+Install from a tag (`#v1.1.0::path:package`, or the npm spec with an exact version) to stay on it: the updater never moves a pinned install - it changes only when you edit the install spec yourself. Ride the newest with `@aiprimitivesstudio/opencode-mistral-vibe@latest` or `#latest` - those the update check keeps current. `#main` follows the branch.
 
 ## How it works
 
@@ -97,7 +99,7 @@ Store naming, the onboarding flow and the per-account rules: [docs/reference.md]
 
 ## Update notifications
 
-- A newer plugin version surfaces as a toast at most once every 30 days per client, showing the new version and the upgrade command.
+- A newer plugin version surfaces as a toast at most once every 30 days per client, showing the new version and the upgrade command. On a following install (`@aiprimitivesstudio/opencode-mistral-vibe@latest`, `#latest`, `#main`) the update check then takes the new version on its own; on a pinned install nothing moves by itself - the toast is the whole mechanism, and you take the update by editing the install spec.
 - `updateCheck: false` silences it; `/opencode-mistral-vibe:version` shows the installed and latest versions on demand.
 
 ## When something fails
