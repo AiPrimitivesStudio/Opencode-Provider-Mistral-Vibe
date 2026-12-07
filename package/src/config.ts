@@ -29,11 +29,15 @@ export const PluginConfig = z.strictObject({
    * `~/.vibe/file_keyring.json`, untouched). Each named account is one
    * provider with its own credential file (`~/.vibe/file_keyring.<slug>.json`);
    * at most one account may set `main: true` to use the ORIGINAL store.
+   * When NO entry sets `main: true`, the default main account is PREPENDED to
+   * the resolved list - configuring named accounts never drops the original
+   * store's account. An unnamed non-main entry is a loud config error: either
+   * name the account or mark it `main: true`.
    */
   accounts: z
     .array(
       z.strictObject({
-        name: z.string().trim().min(1),
+        name: z.string().trim().min(1).optional(),
         main: z.boolean().default(false),
       }),
     )
@@ -49,6 +53,12 @@ export interface Account {
   readonly id: string
   /** True for THE account that uses the original `~/.vibe/file_keyring.json`. */
   readonly main: boolean
+  /**
+   * The account's model-id namespace: undefined for THE main account (its
+   * model ids stay unprefixed), the slug for every named account
+   * (`<namespace>/<rawId>`). Reserved namespace: "auto".
+   */
+  readonly namespace: string | undefined
   /** The account's credential file (`~/.vibe/file_keyring.<slug>.json`); undefined for the main account. */
   readonly credentials: string | undefined
 }
@@ -68,21 +78,16 @@ export interface AccountDraft {
   readonly credentials: string | undefined
 }
 
-const DEFAULT_ACCOUNT: Account = { name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }
-
-/** The derived auto-selecting provider's id. Reserved: no account may derive it. */
-export const AUTO_PROVIDER_ID = "mistral-vibe-auto"
-const AUTO_PROVIDER_NAME = "Mistral Vibe Auto"
-
-/**
- * The derived auto-selecting provider, present on ResolvedConfig only when 2+
- * accounts are configured. It has no credentials of its own - every request it
- * serves runs through the account the auto router selected.
- */
-export interface AutoProvider {
-  readonly id: string
-  readonly name: string
+const DEFAULT_ACCOUNT: Account = {
+  name: "Mistral Vibe",
+  id: "mistral-vibe",
+  main: true,
+  namespace: undefined,
+  credentials: undefined,
 }
+
+/** The reserved model-id namespace of the derived auto route. */
+export const AUTO_NAMESPACE = "auto"
 
 /** Slugify an account name: lowercase, non-alphanumeric runs collapse to single hyphens. */
 export function accountSlug(name: string): string {
@@ -96,28 +101,48 @@ const accountId = (slug: string) => (slug.startsWith("mistral-vibe") ? slug : `m
 
 const credentialFile = (slug: string) => join(homedir(), ".vibe", `file_keyring.${slug}.json`)
 
-function normalizeAccounts(input: { name: string; main: boolean }[] | undefined): Account[] {
-  if (input === undefined) return [DEFAULT_ACCOUNT]
-  const mains = input.filter((account) => account.main)
+function normalizeAccounts(input: { name?: string; main: boolean }[] | undefined): Account[] {
+  // MERGE SEMANTICS: an accounts array never drops the original store's
+  // account - when NO entry sets main: true, the default main account is
+  // PREPENDED to the resolved list. An explicit main: true entry means the
+  // user took over the main slot: no prepend.
+  const entries: { name?: string | undefined; main: boolean }[] =
+    input === undefined
+      ? [DEFAULT_ACCOUNT]
+      : input.some((account) => account.main)
+        ? [...input]
+        : [DEFAULT_ACCOUNT, ...input]
+  // Name resolution comes FIRST so every later error can name its account:
+  // an unnamed main: true entry IS the default main account; an unnamed
+  // non-main entry is a loud config error with the real cause.
+  const named: { name: string; main: boolean }[] = entries.map((account) => {
+    if (account.name !== undefined) return { name: account.name, main: account.main }
+    if (account.main) return { name: DEFAULT_ACCOUNT.name, main: true }
+    throw new Error(
+      'Every account needs a name - either name the account or mark it "main: true" to use the original ~/.vibe credential store.',
+    )
+  })
+  const mains = named.filter((account) => account.main)
   if (mains.length > 1)
     throw new Error(
       `Only one account may set main: true (got ${mains.length}: "${mains.map((account) => account.name).join('", "')}"). ` +
         "The main account is the one that uses the original ~/.vibe credential store.",
     )
-  const accounts: Account[] = input.map((account) => {
+  const accounts: Account[] = named.map((account) => {
     const slug = accountSlug(account.name)
     return {
       name: account.name,
       id: accountId(slug),
       main: account.main,
+      namespace: account.main ? undefined : slug,
       credentials: account.main ? undefined : credentialFile(slug),
     }
   })
   const seen = new Set<string>()
   for (const account of accounts) {
-    if (account.id === AUTO_PROVIDER_ID)
+    if (account.namespace === AUTO_NAMESPACE)
       throw new Error(
-        `The account name "${account.name}" derives the reserved provider id "${AUTO_PROVIDER_ID}" - that id belongs to the derived auto provider. Rename the account.`,
+        `The account name "${account.name}" derives the reserved namespace "auto" - that namespace belongs to the derived auto route. Rename the account.`,
       )
     if (seen.has(account.id))
       throw new Error(`Two accounts derive the same provider id "${account.id}" - give them distinct names.`)
@@ -129,7 +154,7 @@ function normalizeAccounts(input: { name: string; main: boolean }[] | undefined)
 /**
  * Validate a NEW account name against the same rules normalizeAccounts
  * enforces at load time (the config-time rules): non-empty after trim, the
- * derived provider id must not be the reserved auto id, no case-insensitive
+ * derived slug must not be the reserved auto namespace, no case-insensitive
  * duplicate name, no duplicate derived id. On success the draft carries the
  * derived id and the account's own credential-file path; a command-created
  * account is never the main account, so its credentials are always that path.
@@ -145,10 +170,10 @@ export function validateNewAccountName(
     return { ok: false, cause: "The account name is empty after trimming - give the account a non-empty name." }
   const slug = accountSlug(trimmed)
   const id = accountId(slug)
-  if (id === AUTO_PROVIDER_ID)
+  if (slug === AUTO_NAMESPACE)
     return {
       ok: false,
-      cause: `The account name "${trimmed}" derives the reserved provider id "${AUTO_PROVIDER_ID}" - that id belongs to the derived auto provider. Rename the account.`,
+      cause: `The account name "${trimmed}" derives the reserved namespace "auto" - that namespace belongs to the derived auto route. Rename the account.`,
     }
   const duplicate = existing.find((account) => account.name.toLowerCase() === trimmed.toLowerCase())
   if (duplicate !== undefined)
@@ -162,14 +187,66 @@ export function validateNewAccountName(
 }
 
 export type ResolvedConfig = Readonly<
-  Omit<z.infer<typeof PluginConfig>, "accounts"> & { accounts: readonly Account[]; auto: AutoProvider | undefined }
+  Omit<z.infer<typeof PluginConfig>, "accounts"> & {
+    accounts: readonly Account[]
+    /** The derived auto route, present when 2+ accounts RESOLVE (a merged main counts). */
+    auto: { readonly namespace: typeof AUTO_NAMESPACE } | undefined
+  }
 >
+
+/**
+ * The model id an account serves a catalog model under: the main account's
+ * ids stay UNPREFIXED (they are the pre-namespace ids), every named account
+ * prefixes its namespace - `<namespace>/<rawId>`. Pure and deterministic;
+ * parseModelRef inverts it exactly.
+ */
+export function namespacedModelId(account: Account, rawId: string): string {
+  return account.namespace === undefined ? rawId : `${account.namespace}/${rawId}`
+}
+
+/**
+ * A parsed model reference: either a concrete account (with the raw catalog
+ * model id) or the auto route (with the raw id the router offers on).
+ */
+export type ModelRef =
+  | { readonly kind: "account"; readonly account: Account; readonly rawId: string }
+  | { readonly kind: "auto"; readonly rawId: string }
+
+/**
+ * Parse a model reference against the RESOLVED account list. The routing
+ * rule (deterministic, the inverse of namespacedModelId): the reference
+ * splits at the FIRST "/" only; a head equal to a named account's namespace
+ * routes to that account with the tail as the raw id; a head equal to the
+ * auto namespace routes to the auto route when it is configured; anything
+ * else (no slash, an unknown head, an auto head without the auto route) is
+ * the MAIN account's reference with the WHOLE original string as the raw id
+ * - never a silent drop. The main account must be present: pass
+ * resolveConfig().accounts (it always carries one).
+ */
+export function parseModelRef(
+  model: string,
+  accounts: readonly Account[],
+  auto: { readonly namespace: string } | undefined,
+): ModelRef {
+  const main = accounts.find((account) => account.main)
+  if (!main)
+    throw new Error(
+      "parseModelRef requires the resolved account list with the main account present (resolveConfig().accounts).",
+    )
+  const slash = model.indexOf("/")
+  if (slash === -1) return { kind: "account", account: main, rawId: model }
+  const head = model.slice(0, slash)
+  const rawId = model.slice(slash + 1)
+  const named = accounts.find((account) => account.namespace === head)
+  if (named) return { kind: "account", account: named, rawId }
+  if (auto !== undefined && head === auto.namespace) return { kind: "auto", rawId }
+  return { kind: "account", account: main, rawId: model }
+}
 
 /** Resolve the plugin configuration from opencode.json options alone. */
 export function resolveConfig(options: unknown): ResolvedConfig {
   const parsed = PluginConfig.parse(options ?? {})
   const accounts = Object.freeze(normalizeAccounts(parsed.accounts))
-  const auto: AutoProvider | undefined =
-    accounts.length >= 2 ? Object.freeze({ id: AUTO_PROVIDER_ID, name: AUTO_PROVIDER_NAME }) : undefined
+  const auto: ResolvedConfig["auto"] = accounts.length >= 2 ? Object.freeze({ namespace: AUTO_NAMESPACE }) : undefined
   return Object.freeze({ ...parsed, accounts, auto })
 }

@@ -104,7 +104,7 @@ test("(6) validateNewAccountName failures: empty, reserved id, duplicate id, dup
   assert.match(empty.cause, /empty/i)
   const reserved = validateNewAccountName("auto", [])
   assert.equal(reserved.ok, false)
-  assert.match(reserved.cause, /mistral-vibe-auto/)
+  assert.match(reserved.cause, /derives the reserved namespace "auto"/)
   assert.match(reserved.cause, /reserved/)
   const duplicateId = validateNewAccountName("work", [{ name: "Other", id: "mistral-vibe-work", credentials: "x" }])
   assert.equal(duplicateId.ok, false)
@@ -228,7 +228,11 @@ test("(10) validateRename: unknown old, invalid new, old==new; ok resolves case-
   assert.match(unknownOld.cause, /Work/, "the real cause lists the configured accounts")
   const invalidNew = validateRename("work", "auto", accounts)
   assert.equal(invalidNew.ok, false)
-  assert.match(invalidNew.cause, /mistral-vibe-auto/, "the new name's real validation cause surfaces")
+  assert.match(
+    invalidNew.cause,
+    /derives the reserved namespace "auto"/,
+    "the new name's real validation cause surfaces",
+  )
   const sameName = validateRename("Work", "WORK", accounts)
   assert.equal(sameName.ok, false)
   assert.match(sameName.cause, /same/i, "renaming to the same name (case-insensitively) is rejected")

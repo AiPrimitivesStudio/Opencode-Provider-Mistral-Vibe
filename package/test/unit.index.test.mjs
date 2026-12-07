@@ -414,30 +414,42 @@ test("the opencode-mistral-vibe:version command steers the version report into t
 
 // --- multi-account (plan-multi-account.md T4) ---
 
-test("setup registers one provider, integration and hook per account", async () => {
+test("setup registers ONE provider with account-namespaced model ids and ONE hook", async () => {
   const ctx = mockContext({
     connection: CONNECTION,
     options: {
       python: vibePython(),
-      accounts: [{ name: "Mistral Vibe", main: true }, { name: "Mistral Vibe (Work)" }],
+      accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }],
     },
   })
   const teardown = await plugin.setup(ctx)
   try {
     // provider.reload() re-invokes the transform (the mock's reload runs the
     // editor again), so adds accumulate per refresh: the DISTINCT provider
-    // set is the invariant - one per account plus the derived auto provider.
-    const ids = [...new Set(ctx.calls.adds.map((entry) => entry.info.id))].sort()
-    assert.deepEqual(ids, ["mistral-vibe", "mistral-vibe-auto", "mistral-vibe-work"])
-    const names = new Map(ctx.calls.adds.map((entry) => [entry.info.id, entry.info.name]))
-    assert.equal(names.get("mistral-vibe"), "Mistral Vibe")
-    assert.equal(names.get("mistral-vibe-work"), "Mistral Vibe (Work)")
-    const hookScopes = ctx.calls.hooks.map((entry) => entry.options.providerID).sort()
-    assert.deepEqual(
-      hookScopes,
-      ["mistral-vibe", "mistral-vibe-auto", "mistral-vibe-work"],
-      "one sdk hook per account plus the derived auto hook, scoped to their providers",
+    // set is the invariant - exactly ONE provider, no derived ones.
+    const ids = [...new Set(ctx.calls.adds.map((entry) => entry.info.id))]
+    assert.deepEqual(ids, ["mistral-vibe"])
+    for (const entry of ctx.calls.adds) {
+      assert.equal(entry.info.name, "Mistral Vibe", "the provider name is the constant display name")
+      assert.equal(entry.info.package, "aisdk:@opencode/vibe-agent")
+    }
+    // The LAST registration (after the probe) carries every namespace: the
+    // main account UNPREFIXED (v1.x-identical ids), the named account under
+    // its slug with the (Account) label, the auto union under auto/.
+    const models = ctx.calls.adds.at(-1).models
+    assert.ok(
+      models.some((model) => model.id === "fake-model"),
+      "the main account's ids stay unprefixed",
     )
+    const work = models.find((model) => model.id === "work/fake-model")
+    assert.ok(work, "the named account's model is registered under its namespace")
+    assert.equal(work.name, "Fake Model (Work)", "the namespaced model carries the (Account) label")
+    const auto = models.find((model) => model.id === "auto/fake-model")
+    assert.ok(auto, "the auto union is registered under the auto/ namespace")
+    assert.equal(auto.name, "Fake Model (Auto)", "the auto model carries the (Auto) label")
+    // exactly ONE sdk hook, scoped to the single provider
+    assert.equal(ctx.calls.hooks.length, 1, "one sdk hook for the single provider")
+    assert.equal(ctx.calls.hooks[0].options.providerID, "mistral-vibe")
     assert.equal(ctx.calls.integrationUpdate.id, "mistral-vibe-work", "the integration transform covers every account")
   } finally {
     await teardown()
@@ -463,24 +475,47 @@ test("each account's catalog is stored under its own key, never cross-written", 
   }
 })
 
-test("the sdk hook routes each provider's models to its own account's executor", async () => {
+test("the single hook routes each namespaced id to its account's bridge with the RAW model id", async () => {
   const ctx = mockContext({
     connection: CONNECTION,
     options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
-    const hookA = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-a")
-    const hookB = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-b")
-    assert.ok(hookA && hookB, "both accounts' hooks are registered")
-    const eventA = { package: "@opencode/vibe-agent", sdk: undefined }
-    const eventB = { package: "@opencode/vibe-agent", sdk: undefined }
-    hookA.hook(eventA)
-    hookB.hook(eventB)
-    assert.ok(eventA.sdk && eventB.sdk)
-    const modelA = eventA.sdk.languageModel("zai-glm-5-3-flash")
-    const modelB = eventB.sdk.languageModel("zai-glm-5-3-flash")
-    assert.notStrictEqual(modelA.execute, modelB.execute, "each account's model carries its own bridge executor")
+    assert.equal(ctx.calls.hooks.length, 1, "exactly ONE sdk hook for the single provider")
+    assert.equal(ctx.calls.hooks[0].options.providerID, "mistral-vibe")
+    const { hook } = ctx.calls.hooks[0]
+    const event = { package: "@opencode/vibe-agent", sdk: undefined }
+    hook(event)
+    // The env-echo scenario is the scripted executor: it answers with the
+    // bridge environment's credential store, so each generate records the
+    // (raw id, serving account) pair the hook dispatched.
+    const generate = async (modelId) => {
+      const model = event.sdk.languageModel(modelId)
+      process.env.FAKE_BRIDGE_SCENARIO = "env-echo"
+      try {
+        const result = await model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })
+        return { rawId: model.modelId, store: result.content.find((part) => part.type === "text")?.text }
+      } finally {
+        delete process.env.FAKE_BRIDGE_SCENARIO
+      }
+    }
+    const main = await generate("zai-glm-5-3-flash")
+    assert.equal(main.rawId, "zai-glm-5-3-flash", "the unprefixed id reaches the bridge as the raw id")
+    assert.equal(main.store, "<unset>", "the unprefixed id runs on the main account's original store")
+    const named = await generate("b/zai-glm-5-3-flash")
+    assert.equal(named.rawId, "zai-glm-5-3-flash", "the namespaced id is stripped to the raw id")
+    assert.ok(
+      named.store?.includes("file_keyring.b.json"),
+      `the b/ namespace serves through B's own credential store, got: ${named.store}`,
+    )
+    const unknown = await generate("weird/zai-glm-5-3-flash")
+    assert.equal(
+      unknown.rawId,
+      "weird/zai-glm-5-3-flash",
+      "an unknown namespace head is never dropped - the whole string is the raw id",
+    )
+    assert.equal(unknown.store, "<unset>", "the unknown head routes to the main account")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
@@ -489,7 +524,7 @@ test("the sdk hook routes each provider's models to its own account's executor",
 
 // --- the derived auto provider (plan-auto-provider.md T5) ---
 
-test("the two-account config registers the derived auto provider with the deduped authenticated union", async () => {
+test("the two-account config registers the deduped authenticated auto union under the auto/ namespace", async () => {
   const savedA = {
     type: "catalog",
     version: "t",
@@ -522,56 +557,141 @@ test("the two-account config registers the derived auto provider with the dedupe
           : undefined
   const teardown = await plugin.setup(ctx)
   try {
-    const autoAdds = ctx.calls.adds.filter((entry) => entry.info.id === "mistral-vibe-auto")
-    assert.ok(autoAdds.length >= 2, "the auto provider must be registered and re-registered on every reload")
-    assert.equal(autoAdds[0].info.name, "Mistral Vibe Auto")
-    assert.equal(autoAdds[0].info.package, "aisdk:@opencode/vibe-agent")
+    // ONE provider on every reload; no derived providers ever appear.
+    const distinctIds = [...new Set(ctx.calls.adds.map((entry) => entry.info.id))]
+    assert.deepEqual(distinctIds, ["mistral-vibe"])
+    assert.ok(ctx.calls.adds.length >= 2, "the provider is re-registered on every reload")
+    const first = ctx.calls.adds[0]
+    assert.equal(first.info.name, "Mistral Vibe")
+    assert.equal(first.info.package, "aisdk:@opencode/vibe-agent")
+    const ids = (entry) => entry.models.map((model) => model.id)
     // Config order A then B, first-wins dedupe by model id, authenticated
-    // entries only: shared-model comes from A, only-a-model joins from A, B's
-    // duplicate copy and the unauthenticated model do not.
+    // entries only: shared-model and only-a-model join the union from A,
+    // B's duplicate copy and the unauthenticated model do not.
     assert.deepEqual(
-      autoAdds[0].models.map((model) => model.id),
-      ["shared-model", "only-a-model"],
+      first.models.filter((model) => model.id.startsWith("auto/")).map((model) => model.id),
+      ["auto/shared-model", "auto/only-a-model"],
+    )
+    assert.equal(
+      first.models.find((model) => model.id === "auto/shared-model").name,
+      "Shared (Auto)",
+      "the auto union carries the (Auto) label",
+    )
+    // A is the main account: its ids stay unprefixed. B is namespaced under
+    // its slug - including its unauthenticated model (only the auto union
+    // filters on authenticated).
+    assert.ok(ids(first).includes("shared-model") && ids(first).includes("only-a-model"), "A's ids stay unprefixed")
+    assert.ok(ids(first).includes("b/shared-model"), "B's models are registered under its namespace")
+    assert.ok(ids(first).includes("b/unauth-model"), "B's unauthenticated model still registers under its namespace")
+    assert.equal(
+      first.models.find((model) => model.id === "b/shared-model").name,
+      "Shared (B)",
+      "the namespaced model carries the (Account) label",
     )
     // The union recomputes on every reload - no separate storage: after the
     // probe refresh the saved-only model is gone and the probe catalog is in.
-    const refreshed = autoAdds.at(-1)
+    const refreshed = ctx.calls.adds.at(-1)
     assert.ok(
-      refreshed.models.some((model) => model.id === "fake-model"),
+      refreshed.models.some((model) => model.id === "auto/fake-model"),
       "the probe catalog feeds the union",
     )
-    assert.ok(!refreshed.models.some((model) => model.id === "only-a-model"), "no stale union survives a reload")
-    const shared = refreshed.models.find((model) => model.id === "zai-glm-5-3-flash")
+    assert.ok(!refreshed.models.some((model) => model.id === "auto/only-a-model"), "no stale union survives a reload")
+    const shared = refreshed.models.find((model) => model.id === "auto/zai-glm-5-3-flash")
     assert.equal(shared.cost[0].input, 0.15, "the union's models carry the shared per-model mapping")
-    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
-    assert.ok(autoHook, "a third sdk hook is registered scoped to mistral-vibe-auto")
-    assert.equal(autoHook.kind, "sdk")
+    // The auto route rides the ONE provider hook - no separate auto hook.
+    assert.equal(ctx.calls.hooks.length, 1, "exactly one sdk hook serves the auto route too")
+    assert.equal(ctx.calls.hooks[0].options.providerID, "mistral-vibe")
+    assert.equal(ctx.calls.hooks[0].kind, "sdk")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
   }
 })
 
-test("the single-account config registers no auto provider and no auto hook", async () => {
+test("the single-account config registers no auto/ namespace and keeps exactly one hook", async () => {
   const ctx = mockContext({ connection: CONNECTION })
   const teardown = await plugin.setup(ctx)
   try {
     assert.ok(
-      !ctx.calls.adds.some((entry) => entry.info.id === "mistral-vibe-auto"),
-      "no auto provider without 2+ accounts",
+      ctx.calls.adds.every((entry) => entry.models.every((model) => !model.id.startsWith("auto/"))),
+      "no auto/ model ids without 2+ accounts",
     )
     assert.ok(
-      !ctx.calls.hooks.some((entry) => entry.options.providerID === "mistral-vibe-auto"),
-      "no auto hook without 2+ accounts",
+      ctx.calls.adds.every((entry) => entry.info.id === "mistral-vibe"),
+      "the single-account config registers only the one provider",
     )
-    assert.equal(ctx.calls.hooks.length, 1, "only the account's own sdk hook")
+    assert.equal(ctx.calls.hooks.length, 1, "only the single provider's sdk hook")
+    assert.equal(ctx.calls.hooks[0].options.providerID, "mistral-vibe")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
   }
 })
 
-test("the auto provider serves each request through the budget-winning account's bridge environment", async () => {
+test("REGRESSION: the main account's registered unprefixed ids are byte-identical whether accounts is absent or a named account is merged in", async () => {
+  const saved = {
+    type: "catalog",
+    version: "t",
+    source: "cache",
+    models: [
+      {
+        id: "zai-glm-5-3-flash",
+        name: "GLM Flash",
+        context: 2000,
+        output: 200,
+        images: false,
+        efforts: [],
+        authenticated: true,
+      },
+      {
+        id: "mistral-large-3",
+        name: "Mistral Large 3",
+        context: 1000,
+        output: 100,
+        images: true,
+        efforts: [],
+        authenticated: true,
+      },
+    ],
+  }
+  // The FIRST registration (built from the stored catalog, before the probe)
+  // is the deterministic comparison target.
+  const unprefixed = (ctx) => ctx.calls.adds[0].models.filter((model) => !model.id.includes("/"))
+  const bare = mockContext({ saved, connection: CONNECTION })
+  const teardownBare = await plugin.setup(bare)
+  try {
+    const merged = mockContext({
+      saved,
+      connection: CONNECTION,
+      // MERGE SEMANTICS: no main: true entry, so the default main account is
+      // prepended and the main models must register EXACTLY as without the
+      // accounts option at all.
+      options: { python: vibePython(), accounts: [{ name: "Yellow" }] },
+    })
+    const teardownMerged = await plugin.setup(merged)
+    try {
+      assert.deepEqual(
+        unprefixed(merged),
+        unprefixed(bare),
+        "merging a named account in must not change the main account's unprefixed registrations one byte",
+      )
+      // The mock's storage answers the Yellow key with the same saved catalog,
+      // so Yellow's copies of the same models appear ONLY under its namespace.
+      const namespaced = merged.calls.adds[0].models.filter((model) => model.id.startsWith("yellow/"))
+      assert.equal(namespaced.length, 2, "the named account's models are registered under its namespace")
+      assert.ok(
+        merged.calls.adds[0].models.some((model) => model.id === "auto/zai-glm-5-3-flash"),
+        "2+ accounts derive the auto/ union",
+      )
+    } finally {
+      await teardownMerged()
+    }
+  } finally {
+    await teardownBare()
+  }
+})
+
+test("the auto/ namespace serves each request through the budget-winning account's bridge environment", async () => {
   const saved = {
     type: "catalog",
     version: "3.1.3",
@@ -602,12 +722,13 @@ test("the auto provider serves each request through the budget-winning account's
     )
     recordBudget("mistral-vibe-a", { remaining: 1 }, Date.now())
     recordBudget("mistral-vibe-b", { remaining: 999 }, Date.now())
-    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
-    assert.ok(autoHook, "the auto sdk hook must be registered")
+    assert.equal(ctx.calls.hooks.length, 1, "the auto route rides the single provider hook")
+    const { hook } = ctx.calls.hooks[0]
     const event = { package: "@opencode/vibe-agent", sdk: undefined }
-    autoHook.hook(event)
-    assert.ok(event.sdk, "the auto hook must install an sdk")
-    const model = event.sdk.languageModel("zai-glm-5-3-flash")
+    hook(event)
+    assert.ok(event.sdk, "the hook must install an sdk")
+    const model = event.sdk.languageModel("auto/zai-glm-5-3-flash")
+    assert.equal(model.modelId, "zai-glm-5-3-flash", "the auto route hands VibeModel the RAW id")
     process.env.FAKE_BRIDGE_SCENARIO = "env-echo"
     const result = await model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })
     const text = result.content.find((part) => part.type === "text")?.text
@@ -698,11 +819,12 @@ test("the auto provider refreshes the catalogs and retries a model that appears 
     )
     recordBudget("mistral-vibe-a", { remaining: 1 }, Date.now())
     recordBudget("mistral-vibe-b", { remaining: 999 }, Date.now())
-    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
-    assert.ok(autoHook, "the auto sdk hook must be registered")
+    const { hook } = ctx.calls.hooks[0]
+    assert.equal(ctx.calls.hooks.length, 1, "the auto route rides the single provider hook")
     const event = { package: "@opencode/vibe-agent", sdk: undefined }
-    autoHook.hook(event)
-    const model = event.sdk.languageModel("mistral-large-3")
+    hook(event)
+    const model = event.sdk.languageModel("auto/mistral-large-3")
+    assert.equal(model.modelId, "mistral-large-3", "the auto route hands VibeModel the RAW id")
     // The model is in neither account's catalog yet; catalog-appears serves it
     // from the second catalog-appears request on (the counter file makes the
     // count deterministic across the pool's cold spawns).
@@ -740,11 +862,11 @@ test("a model no account offers surfaces the original never-masked error", async
   })
   const teardown = await plugin.setup(ctx)
   try {
-    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
-    assert.ok(autoHook, "the auto sdk hook must be registered")
+    const { hook } = ctx.calls.hooks[0]
+    assert.equal(ctx.calls.hooks.length, 1, "the auto route rides the single provider hook")
     const event = { package: "@opencode/vibe-agent", sdk: undefined }
-    autoHook.hook(event)
-    const model = event.sdk.languageModel("kimi-k2")
+    hook(event)
+    const model = event.sdk.languageModel("auto/kimi-k2")
     const reloadsBefore = ctx.calls.reloads
     await assert.rejects(
       model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }),
@@ -773,11 +895,11 @@ test("a model offered but unauthenticated everywhere counts as absent for the au
   })
   const teardown = await plugin.setup(ctx)
   try {
-    const autoHook = ctx.calls.hooks.find((entry) => entry.options.providerID === "mistral-vibe-auto")
-    assert.ok(autoHook, "the auto sdk hook must be registered")
+    const { hook } = ctx.calls.hooks[0]
+    assert.equal(ctx.calls.hooks.length, 1, "the auto route rides the single provider hook")
     const event = { package: "@opencode/vibe-agent", sdk: undefined }
-    autoHook.hook(event)
-    const model = event.sdk.languageModel("fake-model")
+    hook(event)
+    const model = event.sdk.languageModel("auto/fake-model")
     await assert.rejects(
       model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }),
       (error) =>
@@ -1536,7 +1658,10 @@ test("the accounts command: add with a reserved-id name steers the real validati
     assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
     const steered = ctx.calls.prompts[0]
     assert.ok(steered.text.startsWith("The account cannot be added: "), "the failure names itself")
-    assert.ok(steered.text.includes("mistral-vibe-auto"), "the real cause names the reserved provider id")
+    assert.ok(
+      steered.text.includes('derives the reserved namespace "auto"'),
+      "the real cause names the reserved namespace",
+    )
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
@@ -1644,7 +1769,10 @@ test("the accounts command: rename to an invalid new name steers the real cause"
     assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
     const steered = ctx.calls.prompts[0]
     assert.ok(steered.text.startsWith("The account cannot be renamed: "), "the failure names itself")
-    assert.ok(steered.text.includes("mistral-vibe-auto"), "the real cause names the reserved provider id")
+    assert.ok(
+      steered.text.includes('derives the reserved namespace "auto"'),
+      "the real cause names the reserved namespace",
+    )
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO

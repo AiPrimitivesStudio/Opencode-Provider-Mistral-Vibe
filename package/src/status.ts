@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { readFile, stat } from "node:fs/promises"
-import type { Account } from "./config.js"
+import type { Account, ResolvedConfig } from "./config.js"
 import { autoState as readAutoState, type AutoAccountState } from "./auto.js"
 import { originalStorePath } from "./accounts.js"
 import { environment, run } from "./process.js"
@@ -112,7 +112,7 @@ export interface RefreshAccount {
 
 /** Everything the refresh summary is built from. */
 export interface RefreshData {
-  auto: Field<{ id: string; name: string } | undefined>
+  auto: Field<ResolvedConfig["auto"]>
   accounts: Field<RefreshAccount[]>
 }
 
@@ -139,8 +139,8 @@ export interface StatusDeps {
   connection?: (accountId: string) => Promise<unknown>
   /** The in-process auto store for one account. Production default: autoState(). */
   autoState?: (accountId: string) => Readonly<AutoAccountState>
-  /** The derived auto provider, or undefined when fewer than 2 accounts are configured (config.auto). */
-  auto?: () => { id: string; name: string } | undefined
+  /** The derived auto route's reader, or undefined when fewer than 2 accounts are configured (config.auto). */
+  auto?: () => ResolvedConfig["auto"]
   /** The resolved interpreter, never installing (resolvePython, via the wiring). */
   python?: () => Promise<string>
   /** The managed runtime's interpreter, or undefined (managedRuntime(runtimeBase()), via the wiring). */
@@ -201,8 +201,8 @@ const defaultConnection = async (): Promise<unknown> => {
   throw new Error("the connection reader is supplied by the command wiring (ctx.integration.connection.active)")
 }
 
-const defaultAuto = (): { id: string; name: string } | undefined => {
-  throw new Error("the auto-provider reader is supplied by the command wiring (config.auto)")
+const defaultAuto = (): ResolvedConfig["auto"] => {
+  throw new Error("the auto-route reader is supplied by the command wiring (config.auto)")
 }
 
 const defaultPython = async (): Promise<string> => {

@@ -136,7 +136,13 @@ test("resolvePython() uses the plugin-managed runtime when it exists", async () 
     // vibe binary, even when the managed runtime exists (the D3 hint contract).
     const [defaultAccount] = resolveConfig({}).accounts
     assert.equal(vibeLoginHint(defaultAccount), "/opencode-mistral-vibe:accounts login Mistral Vibe")
-    const [namedAccount] = resolveConfig({ accounts: [{ name: "Work" }] }).accounts
+    // MERGE SEMANTICS: a named-only accounts list resolves with the default
+    // main account PREPENDED, so the named account is found by name, not by
+    // position.
+    const merged = resolveConfig({ accounts: [{ name: "Work" }] }).accounts
+    assert.equal(merged.length, 2, "the named-only list merges the default main account in")
+    assert.equal(merged[0].main, true, "the default main account is prepended first")
+    const namedAccount = merged.find((account) => account.name === "Work")
     assert.equal(vibeLoginHint(namedAccount), "/opencode-mistral-vibe:accounts login Work")
   } finally {
     baseline()
