@@ -1986,8 +1986,8 @@ test("the accounts command: login with a named account launches the guided sign-
         "the file keyring is selected (bug #841)",
       )
       assert.ok(
-        (env.PYTHONPATH ?? "").includes("src"),
-        "the keyring backend is importable from the plugin's own src directory",
+        (env.PYTHONPATH ?? "").includes("dist"),
+        "the keyring backend is importable from the runtime's compiled dist directory",
       )
       assert.ok(
         (env.VIBE_FILE_KEYRING_PATH ?? "").includes("file_keyring.work.json"),
