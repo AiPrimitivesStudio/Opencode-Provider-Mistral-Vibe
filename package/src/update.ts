@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import type { ResolvedConfig } from "./config.js"
+import type { ResolvedConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 
 // New-version telemetry, shared by every surface (server setup, the TUI
 // part, the GUI part). All gates are surface-agnostic and every dependency

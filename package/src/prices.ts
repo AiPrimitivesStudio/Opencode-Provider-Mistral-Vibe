@@ -1,4 +1,4 @@
-import type { Catalog } from "./protocol.js"
+import type { Catalog } from "@aiprimitivesstudio/mistral-vibe-runtime/protocol"
 
 // Live per-model prices in USD per 1M tokens. There is deliberately NO static
 // price table here: the bridge fetches the public Mistral price list on every

@@ -1,12 +1,16 @@
 import { spawn } from "node:child_process"
 import { readFile, stat } from "node:fs/promises"
-import type { Account, ResolvedConfig } from "./config.js"
-import { autoState as readAutoState, type AutoAccountState } from "./auto.js"
-import { originalStorePath } from "./accounts.js"
-import { environment, run } from "./process.js"
-import { REQUIRED_VIBE_VERSION, isCompatible, probeVersion as runtimeProbeVersion } from "./runtime.js"
+import type { Account, ResolvedConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
+import { autoState as readAutoState, type AutoAccountState } from "@aiprimitivesstudio/mistral-vibe-runtime/auto"
+import { originalStorePath } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
+import { environment, run } from "@aiprimitivesstudio/mistral-vibe-runtime/process"
+import {
+  REQUIRED_VIBE_VERSION,
+  isCompatible,
+  probeVersion as runtimeProbeVersion,
+} from "@aiprimitivesstudio/mistral-vibe-runtime/runtime"
 import { priceTable, resolvePrice, type ApiPrice } from "./prices.js"
-import { Catalog, type Catalog as CatalogType } from "./protocol.js"
+import { Catalog, type Catalog as CatalogType } from "@aiprimitivesstudio/mistral-vibe-runtime/protocol"
 import { LOG_POINTERS, type Field } from "./report.js"
 
 // The visibility builders (plan-visibility-commands.md T1): PURE modules for

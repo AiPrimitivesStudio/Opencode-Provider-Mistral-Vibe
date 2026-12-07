@@ -11,15 +11,15 @@ import { poll, sleep } from "./helpers.mjs"
 delete process.env.FAKE_BRIDGE_SCENARIO
 
 const { vibePython } = await import("./helpers.mjs")
-const { resolveConfig } = await import("../src/config.ts")
-const { configure } = await import("../src/process.ts")
+const { resolveConfig } = await import("@aiprimitivesstudio/mistral-vibe-runtime/config")
+const { configure } = await import("@aiprimitivesstudio/mistral-vibe-runtime/process")
 configure({
   bridge: fileURLToPath(new URL("./fixtures/fake-bridge.py", import.meta.url)),
   config: resolveConfig({ python: vibePython() }),
 })
 
 const plugin = (await import("../src/index.ts")).default
-const { autoState, recordBudget, resetAutoState } = await import("../src/auto.ts")
+const { autoState, recordBudget, resetAutoState } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
 
 function mockContext({ workspaceID, saved, connection, options, projectDirectory } = {}) {
   const calls = {
@@ -206,7 +206,7 @@ test("needs_auth names the plugin's accounts login command and the account, neve
   mkdirSync(join(dir, binDir), { recursive: true })
   writeFileSync(join(dir, binDir, exe), "")
   writeFileSync(join(dir, "opencode-runtime.json"), JSON.stringify({ version: "3.1.3" }))
-  const { configure: configureRuntime } = await import("../src/runtime.ts")
+  const { configure: configureRuntime } = await import("@aiprimitivesstudio/mistral-vibe-runtime/runtime")
   configureRuntime({ base: root })
   process.env.FAKE_BRIDGE_SCENARIO = "unauthenticated-catalog"
   const ctx = mockContext({ connection: CONNECTION })
@@ -1510,7 +1510,7 @@ test("the refresh command without an auto provider steers the skip-reason summar
 })
 
 test("the refresh command with an auto provider invokes both refresh functions and steers the ran-summary once", async () => {
-  const { _setBudgetFetcher, BUDGET_TTL_MS } = await import("../src/auto.ts")
+  const { _setBudgetFetcher, BUDGET_TTL_MS } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
   const ctx = mockContext({
     connection: CONNECTION,
     options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
@@ -1563,7 +1563,7 @@ test("the refresh command with an auto provider invokes both refresh functions a
 })
 
 test("a failed budget refresh surfaces its real cause in the summary and the command still steers once", async () => {
-  const { _setBudgetFetcher, BUDGET_TTL_MS } = await import("../src/auto.ts")
+  const { _setBudgetFetcher, BUDGET_TTL_MS } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
   const ctx = mockContext({
     options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
   })
@@ -1662,7 +1662,7 @@ test("the accounts command: a bare run steers ONE usage message listing all four
 })
 
 test("the accounts command: add with a new name steers the instruction AND launches the guided sign-in for the derived draft", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   const launches = []
   _setLoginDeps({
     pollMs: 1,
@@ -1738,7 +1738,7 @@ test("the accounts command: add with a new name steers the instruction AND launc
 })
 
 test("the accounts command: add with an already-configured name steers the accounts-login pointer and never launches", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   const launches = []
   _setLoginDeps({
     pollMs: 1,
@@ -1939,7 +1939,7 @@ test("an accounts assembly failure steers exactly ONE message carrying the real 
 // --- the accounts command's login verb (the merged former login command) ---
 
 test("the accounts command: login with a named account launches the guided sign-in into its own store", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   let reads = 0
   const launches = []
   const authUrl = "https://auth.mistral.ai/authorize?client_id=vibe&redirect_uri=http%3A%2F%2F127.0.0.1%3A8766"
@@ -2003,7 +2003,7 @@ test("the accounts command: login with a named account launches the guided sign-
 })
 
 test("the accounts command: login with the main account onboards into the original store (no VIBE_FILE_KEYRING_PATH)", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   let reads = 0
   const launches = []
   const authUrl = "https://auth.mistral.ai/authorize?client_id=vibe"
@@ -2047,7 +2047,7 @@ test("the accounts command: login with the main account onboards into the origin
 })
 
 test("the accounts command: login with an unknown name steers the creation proposal and never launches the sign-in", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   const launches = []
   _setLoginDeps({
     pollMs: 1,
@@ -2091,7 +2091,7 @@ test("the accounts command: login with an unknown name steers the creation propo
 })
 
 test("the accounts command: a timed-out login steers the timeout confirmation pointing at the login verb", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   _setLoginDeps({
     pollMs: 1,
     timeoutMs: 30,
@@ -2125,7 +2125,7 @@ test("the accounts command: a timed-out login steers the timeout confirmation po
 })
 
 test("the accounts command: a failed guided login steers the real cause and changes nothing (named account)", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   _setLoginDeps({
     pollMs: 1,
     timeoutMs: 50, // the abandoned store poll (the fail-fast rejection) must end quickly
@@ -2165,7 +2165,7 @@ test("the accounts command: a failed guided login steers the real cause and chan
 })
 
 test("the accounts command: a failed guided login steers the real cause and changes nothing (main account)", async () => {
-  const { _setLoginDeps } = await import("../src/accounts.ts")
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   _setLoginDeps({
     pollMs: 1,
     timeoutMs: 50, // the abandoned store poll (the fail-fast rejection) must end quickly

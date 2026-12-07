@@ -201,9 +201,21 @@ jobs:
             echo "installed version $installed does not match the checkout version $expected" >&2
             exit 1
           fi
-          for f in src/index.ts src/bridge.py src/vibe_file_keyring.py; do
-            if [ ! -f "$INSTALL_TEST/node_modules/@aiprimitivesstudio/opencode-mistral-vibe/$f" ]; then
-              echo "the installed package is missing $f" >&2
+          # The plugin's own shipped surface: the entrypoint (the bridge
+          # files moved to the runtime dependency at the split).
+          if [ ! -f "$INSTALL_TEST/node_modules/@aiprimitivesstudio/opencode-mistral-vibe/src/index.ts" ]; then
+            echo "the installed package is missing src/index.ts" >&2
+            exit 1
+          fi
+          # The runtime dependency carries the bridge: its files resolve
+          # under node_modules once npm fetches
+          # @aiprimitivesstudio/mistral-vibe-runtime - which exists on the
+          # public registry only AFTER the runtime's first publish, so this
+          # leg inherits that ordering fact (before it, this step cannot
+          # pass by design; the runtime's release lands first).
+          for f in src/bridge.py src/vibe_file_keyring.py; do
+            if [ ! -f "$INSTALL_TEST/node_modules/@aiprimitivesstudio/mistral-vibe-runtime/$f" ]; then
+              echo "the installed runtime dependency is missing $f" >&2
               exit 1
             fi
           done
