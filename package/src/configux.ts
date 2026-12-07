@@ -1,6 +1,6 @@
-import { accountSlug, validateNewAccountName } from "./config.js"
-import type { Account, AccountDraft } from "./config.js"
-import { originalStorePath } from "./accounts.js"
+import { accountSlug, validateNewAccountName } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
+import type { Account, AccountDraft } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
+import { originalStorePath } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
 
 // The config-ux command core: a PURE module behind the /opencode-mistral-vibe:accounts
 // command (plan-config-ux-02-execution.md T1, citing D1/D2/D3). Mirrors src/report.ts:
@@ -10,7 +10,7 @@ import { originalStorePath } from "./accounts.js"
 // the agent performs the surgical comment-preserving edit (and any explicitly
 // confirmed deletion) under opencode's permission machinery.
 
-export type { AccountDraft } from "./config.js"
+export type { AccountDraft } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 
 /** The accounts argument, parsed: one of the four verbs or the usage request. */
 export type ParsedAccountsArg =

@@ -1,4 +1,4 @@
-import { resolveConfig, type ResolvedConfig } from "./config.js"
+import { resolveConfig, type ResolvedConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 import { pluginVersion } from "./update.js"
 
 // The /opencode-mistral-vibe:help message builder: a PURE module that

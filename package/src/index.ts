@@ -1,6 +1,6 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { Schema } from "effect"
-import { BUDGET_TTL_MS, createAutoRouter, resetAutoState } from "./auto.js"
+import { BUDGET_TTL_MS, createAutoRouter, resetAutoState } from "@aiprimitivesstudio/mistral-vibe-runtime/auto"
 import { PACKAGE, VibeModel } from "./model.js"
 import {
   accountSlug,
@@ -9,7 +9,7 @@ import {
   resolveConfig,
   validateNewAccountName,
   type Account,
-} from "./config.js"
+} from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 import {
   buildAddInstruction,
   buildRemoveInstruction,
@@ -17,11 +17,22 @@ import {
   parseAccountsArg,
   validateRename,
 } from "./configux.js"
-import { Catalog, type Event } from "./protocol.js"
-import { configure as configureProcess, ensureRuntime, resolvePython, run, shutdown, vibeLoginHint } from "./process.js"
-import { configure as configureRuntime, managedRuntime, runtimeBase } from "./runtime.js"
+import { Catalog, type Event } from "@aiprimitivesstudio/mistral-vibe-runtime/protocol"
+import {
+  configure as configureProcess,
+  ensureRuntime,
+  resolvePython,
+  run,
+  shutdown,
+  vibeLoginHint,
+} from "@aiprimitivesstudio/mistral-vibe-runtime/process"
+import {
+  configure as configureRuntime,
+  managedRuntime,
+  runtimeBase,
+} from "@aiprimitivesstudio/mistral-vibe-runtime/runtime"
 import { checkForUpdates, versionReport } from "./update.js"
-import { onboardLogin } from "./accounts.js"
+import { onboardLogin } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
 import { buildReportMessage, collectReport, type AccountReport, type Field } from "./report.js"
 import { buildHelpMessage } from "./help.js"
 import {
@@ -32,7 +43,7 @@ import {
   collectRefresh,
   collectStatus,
 } from "./status.js"
-import { offered } from "./efforts.js"
+import { offered } from "@aiprimitivesstudio/mistral-vibe-runtime/efforts"
 import { priceFor, recordCatalogPrices, _resetPrices } from "./prices.js"
 
 const apiCost = (modelID: string): Model.Cost[] => {

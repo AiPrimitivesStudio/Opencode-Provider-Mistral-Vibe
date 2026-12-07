@@ -6,7 +6,7 @@ import { test } from "node:test"
 // rendered defaults against resolveConfig({}) from src/config.ts, so the
 // help text can never drift from the real configuration surface.
 const { COMMAND_SUMMARY, OPTIONS_SUMMARY, HELP_LINKS, buildHelpMessage, _setHelpDeps } = await import("../src/help.ts")
-const { resolveConfig } = await import("../src/config.ts")
+const { resolveConfig } = await import("@aiprimitivesstudio/mistral-vibe-runtime/config")
 
 const REPO = "https://github.com/AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe"
 const HEADER_OK = "opencode-mistral-vibe help - installed version 1.2.3"
