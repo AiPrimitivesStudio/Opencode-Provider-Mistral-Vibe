@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test, beforeEach, afterEach } from "node:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -271,6 +271,112 @@ test("a prewarmed worker is reused by the next generate request", async () => {
   } finally {
     process.env.FAKE_BRIDGE_WARM_PID_FILE = warmFileDefault
   }
+})
+
+test("run() settles on an abort while the interpreter is still resolving (no child spawned)", async () => {
+  // The connect-startup hardening: the interpreter resolution is the ONE
+  // await before any child exists, and probeVersion has no timeout of its
+  // own - a stalled probe is exactly the window where an abort used to go
+  // unnoticed, because the old shape checked the signal only AFTER the await
+  // settled (a stalled resolution hung the run with no rejection at all).
+  // The stall is deterministic: a sitecustomize module on PYTHONPATH makes
+  // the probe's interpreter loop until a marker file disappears, so the
+  // abort below lands while resolvePython() is still pending and no child
+  // was ever spawned.
+  const dir = tempDirs[tempDirs.length - 1]
+  const exeName = process.platform === "win32" ? "python.exe" : "python"
+  const launcher = join(dir, process.platform === "win32" ? "vibe.exe" : "vibe")
+  writeFileSync(launcher, "")
+  chmodSync(launcher, 0o755)
+  copyFileSync(vibePython(), join(dir, exeName))
+  chmodSync(join(dir, exeName), 0o755)
+  // The uv tool interpreter is a venv launcher: without its pyvenv.cfg (which
+  // lives at the tool root, two levels up from the exe) the copy cannot find
+  // its stdlib and exits instantly - copy the config alongside so the copy
+  // is a working interpreter for the version probe. A bare interpreter has
+  // no pyvenv.cfg and needs none.
+  try {
+    copyFileSync(join(dirname(dirname(vibePython())), "pyvenv.cfg"), join(dir, "pyvenv.cfg"))
+  } catch {
+    // no venv config: the interpreter is relocatable as-is
+  }
+  mkdirSync(join(dir, "stall-site"))
+  writeFileSync(
+    join(dir, "stall-site", "sitecustomize.py"),
+    "import os, time\nwhile os.path.exists(os.environ['VIBE_TEST_STALL_MARKER']):\n    time.sleep(0.05)\n",
+  )
+  const marker = join(dir, "stall.marker")
+  writeFileSync(marker, "")
+  const { configure: configureRuntime } = await import("../src/runtime.ts")
+  configureRuntime({ base: join(dir, "runtime") })
+  configure({ config: resolveConfig({ vibePath: launcher }) })
+  const previousPath = process.env.PYTHONPATH
+  const previousMarker = process.env.VIBE_TEST_STALL_MARKER
+  process.env.PYTHONPATH = join(dir, "stall-site")
+  process.env.VIBE_TEST_STALL_MARKER = marker
+  const controller = new AbortController()
+  const reason = new Error("aborted while resolving")
+  try {
+    const settled = run({ type: "probe" }, collect().emit, controller.signal)
+    // Let the run reach the stalled probe (interpreter startup + the
+    // sitecustomize loop), then abort with no child in existence.
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    controller.abort(reason)
+    const outcome = await Promise.race([
+      settled.then(
+        () => "resolved",
+        () => "rejected",
+      ),
+      new Promise((resolve) => setTimeout(() => resolve("timeout"), 5000)),
+    ])
+    assert.notStrictEqual(
+      outcome,
+      "timeout",
+      "an aborted run must settle even while the interpreter resolution is stalled and no child exists",
+    )
+    await assert.rejects(settled, (error) => error === reason, "the run rejects with the signal's REAL abort reason")
+  } finally {
+    // Release the stalled probe, then wait for its interpreter to exit: on
+    // Windows the running copy in the temp dir is locked, and the shared
+    // afterEach would fail removing the temp dir otherwise.
+    rmSync(marker, { force: true })
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      try {
+        rmSync(join(dir, exeName), { force: true })
+        break
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    }
+    if (previousPath === undefined) delete process.env.PYTHONPATH
+    else process.env.PYTHONPATH = previousPath
+    if (previousMarker === undefined) delete process.env.VIBE_TEST_STALL_MARKER
+    else process.env.VIBE_TEST_STALL_MARKER = previousMarker
+    baseline()
+    configureRuntime({ base: undefined })
+  }
+})
+
+test("the warm-worker reuse swaps its stdout listener flow-safely (pause before detach)", () => {
+  // The data-loss hazard - a stdout left flowing with no data listener
+  // between the reuse detach and run()'s re-attach - cannot be constructed
+  // through the public surface: the warm child emits NOTHING before a
+  // request (the prewarm dropper exists for strays) and the detach ->
+  // re-attach window is same-task with no awaits in between, so no chunk
+  // can land inside it. The guard is therefore the repo's established
+  // source-level pattern (like the no-request-dumping and the
+  // no-hardcoded-ids pins): the reuse branch must PAUSE the stdout BEFORE
+  // detaching the data listener, so the handover happens in paused mode -
+  // bytes buffer; run()'s data listener resumes the flow (verified: node
+  // delivers the buffered bytes) - instead of leaving correctness to
+  // node's implicit listener-removal semantics.
+  const source = _readFileSync(fileURLToPath(new URL("../src/process.ts", import.meta.url)), "utf8")
+  const detach = source.indexOf('child.stdout.removeAllListeners("data")')
+  assert.ok(detach > 0, "the reuse branch detaches the warm worker's old data listener")
+  const pause = source.indexOf("child.stdout.pause()")
+  assert.ok(pause > 0, "the reuse branch pauses the stdout before detaching")
+  assert.ok(pause < detach, "the pause precedes the detach: the handover happens in paused mode")
 })
 
 test("changing the environment discards the warm worker", async () => {
