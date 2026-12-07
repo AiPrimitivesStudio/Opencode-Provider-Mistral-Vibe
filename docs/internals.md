@@ -48,14 +48,7 @@ Each configured account is a fully separate vertical slice, keyed off
   **no override** - the original `~/.vibe/file_keyring.json`. `VIBE_HOME` is
   deliberately **not** used to relocate credentials: Vibe's fallback to the
   original store is hardcoded, so it cannot isolate accounts.
-- **The file-keyring backend ships with the plugin**
-  (`src/vibe_file_keyring.py`), selected via `PYTHON_KEYRING_BACKEND` with
-  the plugin's own `src/` on `PYTHONPATH` - the Windows Credential Manager
-  blob limit fix (mistral-vibe#841) has no hand-provisioned dependency. The
-  onboarding flow (`accounts.ts` `onboardLogin`) launches `vibe --setup`
-  with the same environment plus the account's `VIBE_FILE_KEYRING_PATH`,
-  polls the store directly, and never touches any other file - the
-  backup/restore dance an earlier design used is gone by construction.
+- **The file-keyring backend ships with the plugin** (`src/vibe_file_keyring.py`), selected via `PYTHON_KEYRING_BACKEND` with the plugin's own `src/` on `PYTHONPATH` - the Windows Credential Manager blob limit fix (mistral-vibe#841) has no hand-provisioned dependency. The onboarding flow (`accounts.ts` `onboardLogin`) launches the shipped headless sign-in driver (`src/oidc_login.py`, never the `vibe` TUI, which cannot run without an interactive terminal) through the interpreter the bridge resolves, with the same environment plus the account's `VIBE_FILE_KEYRING_PATH`; the driver opens the browser itself, relays its authorization URL into the session, and a failure rejects immediately with the child's real captured output, while the store poll remains the completion verdict. It polls the store directly, and never touches any other file - the backup/restore dance an earlier design used is gone by construction.
 - An un-onboarded account serves no models, so its provider is absent from
   the model list until its credential lands (pinned by `e2e.isolated`).
 - **The auto selector** (`src/auto.ts`, pure, no options): from two accounts on it registers `mistral-vibe-auto` with the deduped union of the accounts' authenticated catalogs, keeps a per-account in-process state store (last budget, last budget error, 429 cooldowns - wiped by `resetAutoState()` on plugin setup and teardown), and routes each auto request through the selected account's bridge executor, so it reuses the per-account prewarm pool unchanged.

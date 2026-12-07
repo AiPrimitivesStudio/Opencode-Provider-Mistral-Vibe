@@ -92,7 +92,7 @@ plugin then fails loudly instead of silently using an incompatible runtime.
 
 ### Manual login
 
-The one login path that works on every platform is the plugin's accounts command in its login form: `/opencode-mistral-vibe:accounts login <account>` inside OpenCode. It launches the runtime-local `vibe --setup` with the file-keyring environment injected (the fix the plugin ships), waits for the login to land in the account's store, and confirms in the session.
+The one login path that works on every platform is the plugin's accounts command in its login form: `/opencode-mistral-vibe:accounts login <account>` inside OpenCode. It launches the shipped headless sign-in driver (`src/oidc_login.py`) through the same interpreter the bridge resolves, with the file-keyring environment injected (the fix the plugin ships): the driver needs no terminal, opens the browser itself, and relays the authorization URL into the session as soon as it has it. The plugin waits for the login to land in the account's store, and confirms in the session; a driver failure surfaces its real captured output immediately.
 
 For those who prefer the terminal, the same setup can be run by hand - but only with that environment, because a bare `vibe --setup` never writes the store the plugin reads: on Windows it always fails (WinError 1783, mistral-vibe#841), on macOS the token lands in the Keychain which the plugin cannot read (it forces the file backend in every bridge process), and on Linux/WSL there is no OS keyring at all, so the save fails. The honest manual command is:
 
@@ -103,7 +103,7 @@ PYTHONPATH=<the live plugin's src dir, e.g. ~/.config/opencode/plugins/mistral-v
 ~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
 ```
 
-For a named account add `VIBE_FILE_KEYRING_PATH=~/.vibe/file_keyring.<slug>.json` so the login lands in that account's own store. On WSL the browser does not have to run inside WSL: open the printed authorization URL in any browser (for example on the Windows host) - the `127.0.0.1:8766` callback is relayed into WSL by WSL's own localhost forwarding (`wslrelay.exe`). The setup needs an interactive terminal.
+For a named account add `VIBE_FILE_KEYRING_PATH=~/.vibe/file_keyring.<slug>.json` so the login lands in that account's own store. On WSL the browser does not have to run inside WSL: open the printed authorization URL in any browser (for example on the Windows host) - the `127.0.0.1:8766` callback is relayed into WSL by WSL's own localhost forwarding (`wslrelay.exe`). The by-hand setup needs an interactive terminal, which is exactly why the plugin's own command does not use it.
 
 When something fails, `/opencode-mistral-vibe:report` collects the plugin version, platform, per-account connection statuses and the diagnostics-log pointers, and the agent drafts the GitHub issue with you and posts it only after your approval - see [Troubleshooting](#troubleshooting).
 
@@ -137,7 +137,7 @@ The `accounts` option turns one plugin into several independent Vibe providers -
 - `add <name>` - the agent appends `{ "name": "<name>" }` to the `accounts` array (creating the array if the plugin options block has none), and the guided browser sign-in launches with the add: the account appears in `/connect` once OpenCode reloads the config, already logged in (see [The onboarding flow](#the-onboarding-flow)). An already-configured name (matched case-insensitively) adds nothing - the answer points at `login <name>` instead.
 - `remove <name> [--delete-credentials]` - the agent removes the config entry; the account's credential store is **kept** and its path is named in the instruction. With `--delete-credentials` the agent deletes that store file as well, but only after your explicit confirmation in the session (OpenCode's permission machinery is the backstop) - the plugin never deletes credential stores. The main account's store is the original `~/.vibe/file_keyring.json`, which the vibe CLI itself uses.
 - `rename <old> <new>` - for a named account, the agent edits the config entry AND renames the store file `~/.vibe/file_keyring.<old-slug>.json` to `~/.vibe/file_keyring.<new-slug>.json` (a plain file rename - nothing inside the file changes, so the login survives). For the main account it is a config edit only: the original store stays untouched whatever the account is called. The provider id changes with the name (`mistral-vibe-<slug>`), so reconnect the account in `/connect` after the reload.
-- `login <name>` - runs the guided sign-in for a configured account: the plugin launches the runtime-local `vibe --setup` with the file-keyring environment, waits for the login to land in the account's store (up to 10 minutes) and confirms in the session (see [The onboarding flow](#the-onboarding-flow)). A name that is not configured proposes creating the account instead: accept by running `add <name>` (it performs both), or do nothing - nothing has been changed.
+- `login <name>` - runs the guided sign-in for a configured account: the plugin launches the shipped headless sign-in driver (`src/oidc_login.py`, never the `vibe` TUI) through the interpreter the bridge resolves, with the file-keyring environment, waits for the login to land in the account's store (up to 10 minutes) and confirms in the session (see [The onboarding flow](#the-onboarding-flow)). A name that is not configured proposes creating the account instead: accept by running `add <name>` (it performs both), or do nothing - nothing has been changed.
 
 OpenCode watches its config files and reloads them on save (config.updated); if the new provider does not appear in /connect after the reload, restart the OpenCode server (opencode service restart) - rapid double reloads can leave plugins unloaded (anomalyco/opencode#60229).
 
@@ -161,11 +161,7 @@ flow:
 1. `/opencode-mistral-vibe:accounts login <account>` inside OpenCode (the account
    name is matched case-insensitively; a bare `/opencode-mistral-vibe:accounts`
    lists the configured accounts).
-2. The plugin launches the runtime-local `vibe --setup` with the file-keyring
-   environment (`PYTHON_KEYRING_BACKEND` + the backend that ships with the
-   plugin on `PYTHONPATH` - on Windows a bare setup in a terminal fails with
-   WinError 1783, mistral-vibe#841) and `VIBE_FILE_KEYRING_PATH` pointing
-   directly at the account's own store.
+2. The plugin launches the shipped headless sign-in driver (`src/oidc_login.py`, never the `vibe` TUI) through the interpreter the bridge resolves, with the file-keyring environment (`PYTHON_KEYRING_BACKEND` + the backend that ships with the plugin on `PYTHONPATH` - on Windows a bare setup in a terminal fails with WinError 1783, mistral-vibe#841) and `VIBE_FILE_KEYRING_PATH` pointing directly at the account's own store; the driver needs no terminal, opens the browser itself, and relays the authorization URL into the session as soon as it has it.
 3. A browser opens; you sign in as **that** account. The tokens land in the
    account's own file - no backup, no restore, nothing else is touched.
 4. The plugin polls the store (up to 10 minutes) and confirms in the session:
