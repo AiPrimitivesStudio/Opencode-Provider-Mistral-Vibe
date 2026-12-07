@@ -213,7 +213,7 @@ jobs:
           # public registry only AFTER the runtime's first publish, so this
           # leg inherits that ordering fact (before it, this step cannot
           # pass by design; the runtime's release lands first).
-          for f in src/bridge.py src/vibe_file_keyring.py; do
+          for f in dist/bridge.py dist/vibe_file_keyring.py; do
             if [ ! -f "$INSTALL_TEST/node_modules/@aiprimitivesstudio/mistral-vibe-runtime/$f" ]; then
               echo "the installed runtime dependency is missing $f" >&2
               exit 1
