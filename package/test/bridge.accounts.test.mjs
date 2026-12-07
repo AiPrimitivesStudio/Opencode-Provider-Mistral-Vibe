@@ -18,6 +18,11 @@ const bridgeEnv = () => JSON.parse(environment())
 const namedAccount = (credentials) => ({
   name: "E2E Account",
   id: "mistral-vibe-e2e-account",
+  // The full v2.0.0 Account shape: the namespace the account's models serve
+  // under inside the one provider. The bridge itself is raw-id level (it
+  // never sees a namespace), but the literal stays honest against
+  // config.ts's Account.
+  namespace: "e2e-account",
   main: false,
   credentials,
 })
