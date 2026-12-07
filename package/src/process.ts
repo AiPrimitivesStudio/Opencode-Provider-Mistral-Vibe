@@ -7,16 +7,10 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { StringDecoder } from "node:string_decoder"
 import { APICallError } from "@ai-sdk/provider"
+import { noteRateLimit } from "./auto.js"
 import { resolveConfig, type Account, type ResolvedConfig } from "./config.js"
 import { Event } from "./protocol.js"
-import {
-  installRuntime,
-  managedRuntime,
-  probeVersion,
-  resolveRuntimePython,
-  runtimeBase,
-  vibeNextTo,
-} from "./runtime.js"
+import { installRuntime, managedRuntime, probeVersion, resolveRuntimePython, runtimeBase } from "./runtime.js"
 
 export interface ProcessSettings {
   /** Plugin options resolved from opencode.json (setup(context.options)). */
@@ -245,11 +239,9 @@ export function ensureRuntime(): Promise<{ python: string; installed: boolean }>
   return inflightRuntime
 }
 
-/** The login command for the runtime actually in use: the managed vibe when bootstrapped. */
-export function vibeLoginHint(): string {
-  const managed = managedRuntime(runtimeBase())
-  if (!managed) return "vibe --setup"
-  return `"${vibeNextTo(managed)}" --setup`
+/** The plugin's accounts login form for an account: the primary action in every needs_auth message. */
+export function vibeLoginHint(account: Account): string {
+  return `/opencode-mistral-vibe:accounts login ${account.name}`
 }
 
 export async function run(request: object, emit: (event: Event) => void, signal: AbortSignal, account?: Account) {
@@ -293,6 +285,10 @@ export async function run(request: object, emit: (event: Event) => void, signal:
             // schedule (which honors it), 401/402 classify as auth/quota.
             // The request body never rides along (privacy). Failures
             // without an HTTP status stay plain Errors.
+            // 429 observation: the account that served the call records its
+            // retry-after-aware cooldown (auto.ts) so auto selection can
+            // steer away - keyed exactly like the warm pool's accountKey.
+            if (event.status === 429) noteRateLimit(account?.id ?? "default", event.headers)
             throw event.status === undefined
               ? new Error(event.message)
               : new APICallError({
@@ -304,7 +300,7 @@ export async function run(request: object, emit: (event: Event) => void, signal:
                   isRetryable: true,
                 })
           }
-          terminal = event.type === "catalog" || event.type === "result"
+          terminal = event.type === "catalog" || event.type === "result" || event.type === "budget"
           emit(event)
         } catch (error) {
           // Schema errors may include response values; do not expose them.

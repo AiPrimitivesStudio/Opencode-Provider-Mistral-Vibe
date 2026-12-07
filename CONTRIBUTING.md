@@ -47,7 +47,7 @@ instead of fixing it in CI - run the `--write` variants before pushing:
 npm run format:check  # REQUIRED: JS/TS formatting (prettier; fix: npm run format)
 npm run typecheck      # REQUIRED: tsc --noEmit
 npm run test:unit      # REQUIRED: offline unit suite, no API spend
-npm run coverage:unit  # REQUIRED: c8 gate >= 85% lines AND >= 85% branches
+npm run coverage:unit  # REQUIRED: c8 gate >= 95% lines AND >= 90% branches
 ruff check .           # REQUIRED: Python lint (config: ruff.toml, same folder)
 ruff format --check .  # REQUIRED: Python formatting (fix: ruff format .)
 npm run lint           # REQUIRED: JS/TS lint (eslint; config in eslint.config.mjs)
@@ -66,8 +66,7 @@ contributors - the maintainer runs them before releasing.
   (HTTP status, quota, auth, network). Do not replace error text with generic
   "run setup" hints - the existing tests guard this and your PR should add
   to them, not relax them.
-- **Do not weaken the coverage gate.** Below 85% lines or branches, add tests
-  instead.
+- **Do not weaken the coverage gate.** Below 95% lines or 90% branches, add tests instead.
 - **Keep the plugin self-contained.** Runtime bootstrap, credential handling
   and billing metadata are guarded invariants
   (`call_source = "vibe_code"`, forced OIDC flag, redaction); changes there

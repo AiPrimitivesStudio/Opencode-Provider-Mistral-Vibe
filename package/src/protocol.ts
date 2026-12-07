@@ -4,6 +4,10 @@ export const Catalog = z.object({
   type: z.literal("catalog"),
   version: z.string(),
   source: z.enum(["remote", "cache", "local"]).optional(),
+  // Where the per-model `price` entries came from: fetched live on this probe,
+  // the bridge's last-good disk cache, or never fetched. Absent in catalogs
+  // stored before prices existed.
+  prices_source: z.enum(["remote", "cache", "none"]).optional(),
   models: z.array(
     z.object({
       id: z.string(),
@@ -14,6 +18,17 @@ export const Catalog = z.object({
       efforts: z.array(z.string()),
       authenticated: z.boolean(),
       hidden: z.boolean().optional(),
+      // Live USD-per-1M-token price fetched by the bridge (models.dev, mirroring
+      // mistral.ai/pricing), matched by id or catalog alias. Absent when the
+      // model has no known live price - never a static fallback.
+      price: z
+        .object({
+          input: z.number().nonnegative(),
+          output: z.number().nonnegative(),
+          cache_read: z.number().nonnegative().optional(),
+          cache_write: z.number().nonnegative().optional(),
+        })
+        .optional(),
     }),
   ),
 })
@@ -32,6 +47,16 @@ export const Event = z.discriminatedUnion("type", [
     // provider's own delay. Lowercased names, verbatim string values.
     headers: z.record(z.string(), z.string()).optional(),
     url: z.string().optional(),
+  }),
+  // Terminal answer to a {"type": "budget"} request: the Vibe plan budget
+  // snapshot (usage_percentage out of initial_budget), with currency and the
+  // reset instant passed through verbatim when the API provides them.
+  z.object({
+    type: z.literal("budget"),
+    usage_percentage: z.number(),
+    initial_budget: z.number(),
+    currency: z.string().optional(),
+    reset_at: z.union([z.string(), z.number()]).optional(),
   }),
   z.object({
     type: z.literal("result"),

@@ -5,6 +5,7 @@ import { createServer } from "node:net"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { once } from "node:events"
+import { vibePython } from "./helpers.mjs"
 
 // The ISOLATED pre-release e2e harness: stages the working-tree plugin into
 // a throwaway workspace, launches a PRIVATE opencode server there
@@ -38,7 +39,28 @@ export async function withIsolatedServer(options, fn) {
   rmSync(join(pluginStage, "test"), { recursive: true, force: true })
   writeFileSync(
     join(workspace, "opencode.json"),
-    JSON.stringify({ plugins: [{ package: "opencode-mistral-vibe", options }] }, null, 2),
+    // A PATH entry, not the bare package name: a bare name resolves through
+    // the global plugins dir / npm (the published release would serve the
+    // staged server instead of this working tree). The relative form matches
+    // opencode's own path-entry convention (config dir-relative).
+    // The `python` option is injected like a real user's config would: the
+    // runtime discovery cannot find a Windows vibe install on its own (it
+    // scans PATH for an extensionless `vibe`), and without an interpreter
+    // every bridge request would fail. A test may still set its own.
+    // `updateCheck: false` keeps the staged server from writing its update
+    // telemetry into the shared plugin storage.
+    JSON.stringify(
+      {
+        plugins: [
+          {
+            package: "./.opencode/plugins/opencode-mistral-vibe",
+            options: { ...options, python: options.python ?? vibePython(), updateCheck: false },
+          },
+        ],
+      },
+      null,
+      2,
+    ),
     "utf8",
   )
   const install = spawn("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], {
@@ -53,9 +75,32 @@ export async function withIsolatedServer(options, fn) {
   const out = []
   const server = spawn(openCodeBinary(), ["serve", "--port", String(port)], {
     cwd: workspace,
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", "pipe"],
+    // Relocate the config dir so the user's GLOBAL config (its plugin
+    // entries, instructions, MCP servers) never loads here: otherwise the
+    // global npm release of this same plugin registers the same provider ids
+    // alongside the staged copy and the assertions cannot attribute what
+    // they see. The DATA dirs deliberately stay shared: the staged copy's
+    // catalog storage seeds from the user's saved model lists (metadata
+    // only, no credentials) because a fresh server has no active connection
+    // record and so never probes. The plugin's managed runtime base and the
+    // vibe credential stores are homedir()-based and unaffected either way.
+    env: { ...process.env, XDG_CONFIG_HOME: join(workspace, ".xdg-config") },
   })
   server.stdout.on("data", (chunk) => out.push(chunk.toString()))
+  // The server's stderr carries the plugin's own console diagnostics (a
+  // failed refresh, a failed completion) - captured so a failure can surface
+  // its real cause instead of vanishing.
+  const errs = []
+  server.stderr.on("data", (chunk) => errs.push(chunk.toString()))
+  const stderrTail = () => {
+    const text = errs.join("").trim()
+    return text ? `\n--- isolated server stderr (tail) ---\n${text.slice(-2000)}` : ""
+  }
+  // The callback's failure is captured and re-thrown AFTER the teardown: a
+  // `return` inside the cleanup path would discard the in-flight exception
+  // and report a failed e2e as green.
+  let failure
   try {
     // The server prints "server password <value>" on startup.
     const deadline = Date.now() + 60_000
@@ -70,22 +115,26 @@ export async function withIsolatedServer(options, fn) {
     const url = `http://127.0.0.1:${port}`
     await ready(url, auth)
     await fn({ url, auth, workspace })
-  } finally {
-    server.kill("SIGKILL")
-    await once(server, "exit").catch(() => {})
-    // Windows: the server's children (npm, bridge workers) may hold handles
-    // briefly. Retry the removal; if a lock still persists, leave the temp
-    // dir to the OS cleanup rather than failing a passing test.
-    for (let attempt = 0; attempt < 10; attempt++) {
-      try {
-        rmSync(workspace, { recursive: true, force: true })
-        return
-      } catch {
-        await new Promise((resolve) => setTimeout(resolve, 1_000))
-      }
-    }
-    console.warn(`isolated e2e: could not remove ${workspace} (file lock); the OS will clean it up`)
+  } catch (error) {
+    failure = error
   }
+  server.kill("SIGKILL")
+  await once(server, "exit").catch(() => {})
+  // Windows: the server's children (npm, bridge workers) may hold handles
+  // briefly. Retry the removal; if a lock still persists, leave the temp
+  // dir to the OS cleanup rather than failing a passing test.
+  let removed = false
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      rmSync(workspace, { recursive: true, force: true })
+      removed = true
+      break
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+    }
+  }
+  if (!removed) console.warn(`isolated e2e: could not remove ${workspace} (file lock); the OS will clean it up`)
+  if (failure) throw new Error(`${failure.message}${stderrTail()}`, { cause: failure })
 }
 
 // Poll the API until it answers 2xx (the first minute the server warms up).

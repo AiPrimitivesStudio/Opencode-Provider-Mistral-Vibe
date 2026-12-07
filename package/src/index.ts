@@ -1,27 +1,38 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { Schema } from "effect"
+import { BUDGET_TTL_MS, createAutoRouter, resetAutoState } from "./auto.js"
 import { PACKAGE, VibeModel } from "./model.js"
-import { resolveConfig, type Account } from "./config.js"
-import { Catalog } from "./protocol.js"
-import { configure as configureProcess, ensureRuntime, run, shutdown, vibeLoginHint } from "./process.js"
-import { configure as configureRuntime } from "./runtime.js"
+import { resolveConfig, validateNewAccountName, type Account } from "./config.js"
+import {
+  buildAddInstruction,
+  buildRemoveInstruction,
+  buildRenameInstruction,
+  parseAccountsArg,
+  validateRename,
+} from "./configux.js"
+import { Catalog, type Event } from "./protocol.js"
+import { configure as configureProcess, ensureRuntime, resolvePython, run, shutdown, vibeLoginHint } from "./process.js"
+import { configure as configureRuntime, managedRuntime, runtimeBase } from "./runtime.js"
 import { checkForUpdates, versionReport } from "./update.js"
 import { onboardLogin } from "./accounts.js"
+import { buildReportMessage, collectReport, type AccountReport, type Field } from "./report.js"
+import { buildHelpMessage } from "./help.js"
+import {
+  buildModelsMessage,
+  buildRefreshMessage,
+  buildStatusMessage,
+  collectModels,
+  collectRefresh,
+  collectStatus,
+} from "./status.js"
 import { offered } from "./efforts.js"
-
-// Official Mistral API prices in USD per 1M tokens (mistral.ai/pricing, models.dev provider "mistral").
-// Vibe bills the workspace balance / abo credits at exactly these rates, so OpenCode must
-// report real costs against the 255 EUR contingency instead of an empty cost list.
-const API_PRICES: Record<string, { input: number; output: number; cache: { read: number; write: number } }> = {
-  "mistral-large-4-0": { input: 0.7, output: 2.1, cache: { read: 0.07, write: 0 } },
-  "mistral-medium-latest": { input: 1.5, output: 7.5, cache: { read: 0.15, write: 0 } },
-  "zai-glm-5-3": { input: 1.4, output: 4.4, cache: { read: 0.14, write: 0 } },
-  "zai-glm-5-3-flash": { input: 0.15, output: 0.5, cache: { read: 0.03, write: 0 } },
-  "zai-glm-5-3-flash-vibe-free": { input: 0, output: 0, cache: { read: 0, write: 0 } },
-}
+import { priceFor, recordCatalogPrices, _resetPrices } from "./prices.js"
 
 const apiCost = (modelID: string): Model.Cost[] => {
-  const price = API_PRICES[modelID]
+  // Live price fetched by the bridge with the catalog; no static table, so
+  // the reported cost can never drift from the published prices. A model
+  // without a fetched price reports no cost (blank - never "free").
+  const price = priceFor(modelID)
   if (!price) return []
   return [
     Schema.decodeSync(Model.Cost)({
@@ -32,10 +43,56 @@ const apiCost = (modelID: string): Model.Cost[] => {
   ]
 }
 
+// --- the periodic catalog refresh -------------------------------------------
+
+/** How often every account's catalog refreshes in the background. */
+export const CATALOG_REFRESH_MS = 30 * 60 * 1000
+
+/** The handle the catalog-tick registrar returns; teardown clears it. */
+export interface CatalogTickTimer {
+  /** Production intervals never hold the process open. */
+  unref: () => void
+  /** Stops the interval (teardown). */
+  clear: () => void
+}
+
+/** Registers the periodic catalog refresh. */
+export type CatalogTickRegistrar = (callback: () => void, ms: number) => CatalogTickTimer
+
+const intervalRegistrar: CatalogTickRegistrar = (callback, ms) => {
+  const timer = setInterval(callback, ms)
+  return { unref: () => timer.unref(), clear: () => clearInterval(timer) }
+}
+
+// Test seam (mirrors _setLatestFetcher on update.ts): unit tests substitute a
+// registrar that hands them the tick callback to trigger manually. `undefined`
+// restores the production interval.
+let catalogTick: CatalogTickRegistrar = intervalRegistrar
+export function _setCatalogTick(substitute: CatalogTickRegistrar | undefined): void {
+  catalogTick = substitute ?? intervalRegistrar
+}
+
+// A per-read Field capture for the report command: every read failure is kept
+// with its REAL cause and rendered inline by the draft (never masked, never
+// thrown) - the same contract the report module itself follows.
+const captureField = async <T>(read: () => Promise<T>): Promise<Field<T>> => {
+  try {
+    return { ok: true, value: await read() }
+  } catch (error) {
+    return { ok: false, cause: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 export default Plugin.define({
   id: "opencode.provider.mistral-vibe",
   async setup(ctx) {
     if (ctx.location.workspaceID !== undefined) return
+    // Wipe any auto state a previous plugin instance left behind (budgets,
+    // 429 cooldowns, in-flight budget fetches): a reload starts clean.
+    resetAutoState()
+    // Same for the live price store: it is re-seeded from the persisted
+    // catalogs below and refreshed with every catalog probe.
+    _resetPrices()
     // opencode.json plugin options are the ONLY configuration path: resolve
     // once from context.options and thread explicitly into the modules.
     // (Test seams such as the bridge script stay injection-only.)
@@ -51,6 +108,25 @@ export default Plugin.define({
       const saved = Catalog.safeParse(await ctx.storage.get(`catalog:${account.id}`))
       catalogs.set(account.id, saved.success ? saved.data : { type: "catalog", version: "", models: [] })
     }
+    // Seed the live price store from the persisted catalogs (each carries the
+    // prices the bridge fetched when it was stored) before any provider
+    // registration reads apiCost().
+    for (const catalog of catalogs.values()) recordCatalogPrices(catalog)
+    // The per-model registration mapping, shared by the per-account providers
+    // and the derived auto union below.
+    const modelInfo = (providerId: Provider.ID, model: Catalog["models"][number]) => ({
+      ...Model.Info.default(providerId, Model.ID.make(model.id)),
+      name: model.name,
+      enabled: model.hidden !== true,
+      limit: { context: model.context, output: model.output },
+      capabilities: { tools: true, input: model.images ? ["text", "image"] : ["text"], output: ["text"] },
+      variants: model.efforts
+        .filter((effort) => offered(model.id, effort))
+        .map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
+      // Vibe bills the workspace balance / abo credits at the official Mistral API rates,
+      // so report those instead of hiding costs.
+      cost: apiCost(model.id),
+    })
     await ctx.provider.transform((editor) => {
       for (const account of config.accounts) {
         const catalog = catalogs.get(account.id)
@@ -58,21 +134,28 @@ export default Plugin.define({
         const id = Provider.ID.make(account.id)
         editor.add({
           info: { ...Provider.Info.empty(id), name: account.name, package: `aisdk:${PACKAGE}` },
-          models: catalog.models.map((model) => ({
-            ...Model.Info.default(id, Model.ID.make(model.id)),
-            name: model.name,
-            enabled: model.hidden !== true,
-            limit: { context: model.context, output: model.output },
-            capabilities: { tools: true, input: model.images ? ["text", "image"] : ["text"], output: ["text"] },
-            variants: model.efforts
-              .filter((effort) => offered(model.id, effort))
-              .map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
-            // Vibe bills the workspace balance / abo credits at the official Mistral API rates,
-            // so report those instead of hiding costs.
-            cost: apiCost(model.id),
-          })),
+          models: catalog.models.map((model) => modelInfo(id, model)),
         })
       }
+      if (!config.auto) return
+      // The derived auto provider: the deduped UNION of every account's
+      // catalog in config order, authenticated entries only - recomputed on
+      // every reload (no separate storage). It owns no credential; its hook
+      // routes each request through the account the auto router selects.
+      const autoId = Provider.ID.make(config.auto.id)
+      const unionModels: Catalog["models"] = []
+      const seen = new Set<string>()
+      for (const account of config.accounts) {
+        for (const model of catalogs.get(account.id)?.models ?? []) {
+          if (model.authenticated !== true || seen.has(model.id)) continue
+          seen.add(model.id)
+          unionModels.push(model)
+        }
+      }
+      editor.add({
+        info: { ...Provider.Info.empty(autoId), name: config.auto.name, package: `aisdk:${PACKAGE}` },
+        models: unionModels.map((model) => modelInfo(autoId, model)),
+      })
     })
     await ctx.integration.transform((editor) => {
       for (const account of config.accounts) {
@@ -81,7 +164,11 @@ export default Plugin.define({
         })
         editor.method.update({
           integrationID: account.id,
-          method: { id: "vibe-login", type: "external", label: "Use Vibe login (vibe --setup)" },
+          method: {
+            id: "vibe-login",
+            type: "external",
+            label: `Use Vibe login (/opencode-mistral-vibe:accounts login ${account.name})`,
+          },
         })
       }
     })
@@ -107,7 +194,13 @@ export default Plugin.define({
       const problem = await run(
         { type: "probe" },
         (event) => {
-          if (event.type === "catalog") catalogs.set(account.id, event)
+          if (event.type === "catalog") {
+            catalogs.set(account.id, event)
+            // Record the freshly fetched prices BEFORE the provider reload
+            // below rebuilds modelInfo, so the new costs land in the same
+            // reload. Models without a price keep their last-good entry.
+            recordCatalogPrices(event)
+          }
         },
         AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
         account,
@@ -115,7 +208,7 @@ export default Plugin.define({
         () =>
           catalogs.get(account.id)?.models.some((model) => model.authenticated)
             ? undefined
-            : `Mistral Vibe is not logged in. Run ${vibeLoginHint()} on the OpenCode server, then reconnect ${account.name}.`,
+            : `Mistral Vibe is not logged in. Run ${vibeLoginHint(account)} in OpenCode - it signs in and stores the login this plugin reads - then reconnect ${account.name}.`,
         (error: unknown) => (error instanceof Error ? error.message : "Mistral Vibe could not be checked"),
       )
       if (abort.signal.aborted) return
@@ -148,6 +241,122 @@ export default Plugin.define({
       )
       return attempt
     }
+    // The guided login's launch + confirmations - the accounts command's ONE
+    // action (its login verb, and its add verb which launches the sign-in for
+    // the derived draft account). onboardLogin runs `vibe --setup` with the
+    // file-keyring environment, polls until the account's store changed, and
+    // never touches anything else; every outcome confirms in the session.
+    const confirmLogin = (account: Account, steer: (text: string) => Promise<unknown>) => {
+      void onboardLogin(account).then(
+        async (result) => {
+          if (result === "completed") {
+            await steer(
+              account.main
+                ? `Main account "${account.name}" logged in. Reconnect it in /connect.`
+                : `Account "${account.name}" added - its credential is at ${account.credentials}. ` +
+                    `Reconnect "${account.name}" in /connect to load its models.`,
+            )
+            await refresh(account)
+          } else {
+            await steer(
+              account.main
+                ? `Timed out waiting for the login for "${account.name}". Nothing was changed. ` +
+                    `Run /opencode-mistral-vibe:accounts login ${account.name} again when ready.`
+                : `Timed out waiting for the login for "${account.name}". Nothing was changed - your current login was never touched. ` +
+                    `Run /opencode-mistral-vibe:accounts login ${account.name} again when ready.`,
+            )
+          }
+        },
+        (error: unknown) => {
+          void steer(
+            `${account.main ? "The login" : "The onboarding"} for "${account.name}" failed: ${
+              error instanceof Error ? error.message : String(error)
+            }. Nothing was changed.`,
+          )
+        },
+      )
+    }
+    // Refresh EVERY account's catalog - the path shared by the 30-minute tick
+    // and the auto router's refresh-on-missing-model retry: allSettled,
+    // non-blocking, every failure logged with its real cause, every success
+    // reloading the provider registration (so new models appear - in the
+    // per-account providers and the auto union alike - without a restart).
+    const refreshAllCatalogs = async () => {
+      const results = await Promise.allSettled(config.accounts.map((account) => refresh(account)))
+      for (const result of results) {
+        if (result.status === "rejected")
+          console.error(
+            "Mistral Vibe catalog refresh failed",
+            result.reason instanceof Error ? result.reason.message : String(result.reason),
+          )
+      }
+    }
+    // The derived auto provider's single hook: its executor selects the
+    // serving account PER REQUEST through the auto router (budget-ranked,
+    // 429-aware) and runs the request on that account's own bridge
+    // environment - the account's prewarmed pool serves it unchanged.
+    let budgetTimer: ReturnType<typeof setInterval> | undefined
+    // The router's budget refresh, exposed to the on-demand refresh command;
+    // undefined without the auto provider (budgets are only fetched for its
+    // account ranking).
+    let refreshBudgets: (() => Promise<void>) | undefined
+    if (config.auto) {
+      // The router's budget fetch: one bridge round-trip per account with the
+      // account's own credential environment. The bridge answers with a
+      // terminal budget event; every failure propagates so the store records
+      // the real cause (never masked).
+      const fetchBudgetViaBridge = async (account: Account) => {
+        let budget: Extract<Event, { type: "budget" }> | undefined
+        await run(
+          { type: "budget" },
+          (event) => {
+            if (event.type === "budget") budget = event
+          },
+          AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
+          account,
+        )
+        if (!budget) throw new Error(`The Mistral Vibe bridge returned no budget for account "${account.id}"`)
+        return {
+          remaining: Math.max(0, budget.initial_budget * (1 - budget.usage_percentage / 100)),
+          // reset_at is informational only, never a selection input.
+          resetAt:
+            typeof budget.reset_at === "number"
+              ? budget.reset_at
+              : typeof budget.reset_at === "string"
+                ? Date.parse(budget.reset_at)
+                : 0,
+        }
+      }
+      const autoRouter = createAutoRouter({
+        accounts: config.accounts,
+        // The catalogs map is seeded for every configured account at setup,
+        // so the lookup cannot miss.
+        hasModel: (accountId, modelId) =>
+          catalogs.get(accountId)!.models.some((model) => model.id === modelId && model.authenticated === true),
+        fetchBudget: fetchBudgetViaBridge,
+        refreshCatalogs: refreshAllCatalogs,
+      })
+      refreshBudgets = () => autoRouter.refreshBudgets()
+      await ctx.aisdk.hook(
+        "sdk",
+        (event) => {
+          if (event.package !== PACKAGE) return
+          event.sdk = {
+            languageModel: (model: string) =>
+              new VibeModel(model, (request, emit, signal) =>
+                autoRouter.select(model).then((account) => run(request, emit, signal, account)),
+              ),
+          }
+        },
+        { providerID: config.auto.id },
+      )
+      // Budget cadence: one fetch at setup (fire-and-forget) and a refresh
+      // every 5 minutes; failures are recorded with their real cause and
+      // serving continues regardless.
+      void autoRouter.refreshBudgets()
+      budgetTimer = setInterval(() => void autoRouter.refreshBudgets(), BUDGET_TTL_MS)
+      budgetTimer.unref()
+    }
     const events = (async () => {
       for await (const event of ctx.event.subscribe({ types: ["credential.switched"], signal: abort.signal })) {
         if (event.type !== "credential.switched") continue
@@ -161,6 +370,13 @@ export default Plugin.define({
         console.error("Mistral Vibe refresh failed", error instanceof Error ? error.message : String(error))
     })
     for (const account of config.accounts) await refresh(account)
+    // The 30-minute catalog tick: refreshes EVERY account's catalog
+    // (fire-and-forget; probe requests cost nothing) so fresh models appear
+    // without a restart. Runs regardless of config.auto - every provider
+    // benefits. Registered through the injectable registrar so unit tests
+    // trigger the tick manually.
+    const catalogTimer = catalogTick(() => void refreshAllCatalogs(), CATALOG_REFRESH_MS)
+    catalogTimer.unref()
     // Bootstrap the pinned runtime in the background when nothing compatible
     // exists: server startup must never block on an install. The runtime is
     // ACCOUNT-INDEPENDENT (only the credential stores differ), so when this
@@ -195,14 +411,22 @@ export default Plugin.define({
           lastNotifiedAt: state.lastNotifiedAt ?? null,
         })),
     })
+    // The visibility commands' catalog reader: the in-memory catalogs map
+    // first (exactly the state the providers were registered from), the
+    // storage copy as the fallback for an account the map does not hold.
+    const readCatalogRaw = async (accountId: string): Promise<unknown> => {
+      const inMemory = catalogs.get(accountId)
+      if (inMemory !== undefined) return inMemory
+      return ctx.storage.get(`catalog:${accountId}`)
+    }
     // The on-demand version command: installed vs latest plus the upgrade
     // instructions, outside every gate (the user asked). Steered into the
-    // session like every opencode command. The guided onboarding command
-    // runs the PLUGIN-OWNED harvest (the user never edits credential files
-    // by hand): backup-by-copy -> user login -> harvest -> restore.
+    // session like every opencode command. Guided onboarding lives in the
+    // accounts command: its login verb, and its add verb's launch of the
+    // sign-in for the ad-hoc account the name derives.
     await ctx.command.transform((editor) => {
       editor.add({
-        name: "opencode-mistral-vibe-version",
+        name: "opencode-mistral-vibe:version",
         description: "Show the installed and latest opencode-mistral-vibe versions",
         execute: async (input) => {
           const text = await versionReport()
@@ -214,86 +438,262 @@ export default Plugin.define({
           })
         },
       })
+      // The report command: collect the plugin-side diagnostics and steer ONE
+      // instruction message; the AGENT drafts and delivers the GitHub issue
+      // under opencode's permission machinery (plan-report-issue-execution.md T2).
+      // Last-known state only - connection status and the stored catalog are
+      // read, never probed; every per-account failure is captured with its real
+      // cause and an assembly failure steers the real error once.
       editor.add({
-        name: "opencode-mistral-vibe-login",
-        description: "Add a Mistral Vibe account's login via the guided harvest",
+        name: "opencode-mistral-vibe:report",
+        description:
+          "Collect plugin diagnostics (version, platform, account statuses, log pointers) and steer the agent to draft a GitHub bug report for your approval.",
         execute: async (input) => {
           const steer = (text: string) =>
             ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
-          const wanted = input.prompt.text.trim()
-          const names = config.accounts.map((account) => account.name).join(", ")
-          if (!wanted) {
-            await steer(`Usage: /opencode-mistral-vibe-login <account>. Configured accounts: ${names}.`)
-            return
-          }
-          const account = config.accounts.find(
-            (entry) => entry.name.toLowerCase() === wanted.toLowerCase() || entry.id === wanted,
-          )
-          if (!account) {
-            await steer(`Unknown account "${wanted}". Configured accounts: ${names}.`)
-            return
-          }
-          if (account.main) {
-            await steer(
-              `"${account.name}" is the main account. Running /opencode-mistral-vibe-login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin launches the setup with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`,
+          const readCatalogState = async (accountId: string): Promise<Field<boolean>> =>
+            captureField(async () => {
+              const stored = await ctx.storage.get(`catalog:${accountId}`)
+              if (stored === undefined || stored === null) throw new Error("no catalog loaded yet")
+              const parsed = Catalog.safeParse(stored)
+              if (!parsed.success) throw new Error(`the stored catalog did not parse: ${parsed.error.message}`)
+              return parsed.data.models.some((model) => model.authenticated === true)
+            })
+          const readAccounts = async (): Promise<AccountReport[]> =>
+            Promise.all(
+              config.accounts.map(async (account) => ({
+                name: account.name,
+                id: account.id,
+                main: account.main,
+                connected: await captureField(
+                  async () => (await ctx.integration.connection.active(account.id)) !== undefined,
+                ),
+                authenticated: await readCatalogState(account.id),
+              })),
             )
-            void onboardLogin(account).then(
-              async (result) => {
-                if (result === "completed") {
-                  await steer(`Main account "${account.name}" logged in. Reconnect it in /connect.`)
-                  await refresh(account)
-                } else {
-                  await steer(
-                    `Timed out waiting for the login for "${account.name}". Nothing was changed. ` +
-                      `Run /opencode-mistral-vibe-login ${account.name} again when ready.`,
-                  )
-                }
-              },
-              (error: unknown) => {
-                void steer(
-                  `The login for "${account.name}" failed: ${
-                    error instanceof Error ? error.message : String(error)
-                  }. Nothing was changed.`,
-                )
-              },
+          let message: string
+          try {
+            const titleSeed = input.prompt.text.trim() || undefined
+            message = buildReportMessage(
+              await collectReport({ titleSeed, appVersion: () => ctx.app.version, accounts: readAccounts }),
             )
-            return
+          } catch (error) {
+            message = `The report could not be assembled: ${error instanceof Error ? error.message : String(error)}`
           }
-          await steer(
-            `Adding "${account.name}". The browser is opening - sign in as the OTHER account. ` +
-              `The login is written DIRECTLY to ${account.credentials}: your current login is not touched ` +
-              `(no backup, no restore). Waiting up to 10 minutes - I will confirm here when the account is added.`,
-          )
-          void onboardLogin(account).then(
-            async (result) => {
-              if (result === "completed") {
-                await steer(
-                  `Account "${account.name}" added - its credential is at ${account.credentials}. ` +
-                    `Reconnect "${account.name}" in /connect to load its models.`,
-                )
-                await refresh(account)
-              } else {
-                await steer(
-                  `Timed out waiting for the login for "${account.name}". Nothing was changed - your current login was never touched. ` +
-                    `Run /opencode-mistral-vibe-login ${account.name} again when ready.`,
-                )
-              }
-            },
-            (error: unknown) => {
-              void steer(
-                `The onboarding for "${account.name}" failed: ${
-                  error instanceof Error ? error.message : String(error)
-                }. Nothing was changed.`,
+          await steer(message)
+        },
+      })
+      // The help command: steer ONE machine-friendly message listing every
+      // command, the options summary and the documentation links (plan
+      // -help-command.md). Bare run only - any arg text is ignored. Purely
+      // assembled from package metadata and static text (offline); the
+      // command-list sync with the registered set is guarded by the
+      // unit.index cross-check, the options defaults by the unit.help
+      // resolveConfig guard. An assembly failure steers the real error once.
+      editor.add({
+        name: "opencode-mistral-vibe:help",
+        description: "Show the plugin's commands, options summary and documentation links",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          let message: string
+          try {
+            message = buildHelpMessage()
+          } catch (error) {
+            message = `The help message could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
+        },
+      })
+      // The visibility commands (plan-visibility-commands.md T3): each steers
+      // exactly ONE message; every failure is assembled into the message with
+      // its real cause (never masked, never thrown past the command).
+      editor.add({
+        name: "opencode-mistral-vibe:status",
+        description:
+          "Show per-account connection, budget, cooldowns, catalog sources, the runtime line and the zero-spend health probes",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          let message: string
+          try {
+            message = buildStatusMessage(
+              await collectStatus({
+                accounts: async () => config.accounts,
+                catalog: readCatalogRaw,
+                connection: (accountId) => ctx.integration.connection.active(accountId),
+                auto: () => config.auto,
+                python: resolvePython,
+                managed: () => managedRuntime(runtimeBase()),
+              }),
+            )
+          } catch (error) {
+            message = `The status could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
+        },
+      })
+      editor.add({
+        name: "opencode-mistral-vibe:models",
+        description: "List each account's models with costs and authenticated state",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          let message: string
+          try {
+            message = buildModelsMessage(
+              await collectModels({
+                accounts: async () => config.accounts,
+                catalog: readCatalogRaw,
+              }),
+            )
+          } catch (error) {
+            message = `The models list could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
+        },
+      })
+      editor.add({
+        name: "opencode-mistral-vibe:refresh",
+        description: "Refresh every account's catalog and budget now, then summarize",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          try {
+            // The SAME refresh paths the 30-minute catalog tick and the
+            // 5-minute budget cadence use; both record every failure with its
+            // real cause (the summary below renders the recorded state), so a
+            // rejection here is defensive and logged - never rethrown, the
+            // command still steers its one message.
+            await refreshAllCatalogs()
+            if (config.auto && refreshBudgets) await refreshBudgets()
+          } catch (error) {
+            console.error("Mistral Vibe refresh command failed", error instanceof Error ? error.message : String(error))
+          }
+          let message: string
+          try {
+            message = buildRefreshMessage(
+              await collectRefresh({
+                accounts: async () => config.accounts,
+                catalog: readCatalogRaw,
+                auto: () => config.auto,
+              }),
+            )
+          } catch (error) {
+            message = `The refresh summary could not be assembled: ${error instanceof Error ? error.message : String(error)}`
+          }
+          await steer(message)
+        },
+      })
+      // The config-ux command (plan-config-ux-02-execution.md T2, citing D1/D3):
+      // it steers exactly ONE instruction message. The remove/rename verbs and
+      // every config-edit instruction are STEER-ONLY - the plugin never writes
+      // a config file, never touches a credential store and never claims an
+      // account is live (ctx.options was resolved once at setup, so any new
+      // account appears only after opencode reloads the edited config; the
+      // agent performs the surgical comment-preserving edit under opencode's
+      // permission machinery). The login verb - and the add verb's launch -
+      // run the plugin's ONE action, the guided sign-in above. An unknown
+      // login name only PROPOSES creating the account: the acceptance gate IS
+      // the add command, the rejection is doing nothing. Every validation
+      // failure steers its real cause inline (never-mask).
+      editor.add({
+        name: "opencode-mistral-vibe:accounts",
+        description: "Add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)",
+        execute: async (input) => {
+          const steer = (text: string) =>
+            ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          let message: string
+          try {
+            const parsed = parseAccountsArg(input.prompt.text.trim(), config.accounts)
+            const names = config.accounts.map((account) => account.name)
+            if (parsed.verb === "usage") {
+              message =
+                `Usage: /opencode-mistral-vibe:accounts add <name> | remove <name> [--delete-credentials] | rename <old> <new> | login <name>. ` +
+                `Configured accounts: ${names.join(", ")}.`
+            } else if (parsed.verb === "add") {
+              // The D3 idempotent path lives in the builder: an already
+              // configured name (matched case-insensitively or by provider id,
+              // the command's own pattern) steers the no-edit login pointer.
+              const existing = config.accounts.find(
+                (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
               )
-            },
-          )
+              if (existing !== undefined) {
+                message = buildAddInstruction(existing, names)
+              } else {
+                const validated = validateNewAccountName(parsed.name, config.accounts)
+                if (validated.ok) {
+                  message = buildAddInstruction(validated.draft, names)
+                  // The ad-hoc account derived from the name: onboardLogin
+                  // needs no config entry (the store path derives from the
+                  // name), so the guided sign-in launches NOW and the account
+                  // appears in /connect already logged in once the config
+                  // reloads. A command-created account is never the main one.
+                  confirmLogin({ ...validated.draft, main: false }, steer)
+                } else {
+                  message = `The account cannot be added: ${validated.cause}`
+                }
+              }
+            } else if (parsed.verb === "remove") {
+              const account = config.accounts.find(
+                (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
+              )
+              message =
+                account === undefined
+                  ? `Unknown account "${parsed.name}". Configured accounts: ${names.join(", ")}.`
+                  : buildRemoveInstruction(account.name, account, {
+                      deleteCredentials: parsed.deleteCredentials,
+                    })
+            } else if (parsed.verb === "login") {
+              // The former standalone login command, as a verb: the same
+              // case-insensitive lookup by name or provider id, the same
+              // main/named steers, the same guided sign-in launch below.
+              const account = config.accounts.find(
+                (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
+              )
+              if (account === undefined) {
+                message =
+                  `Account "${parsed.name}" is not configured. Creating it means: the agent adds the one-line ` +
+                  "`accounts` entry to your opencode config (you approve the edit under OpenCode's permission gate), " +
+                  "and the guided browser sign-in follows. " +
+                  `Accept by running: /opencode-mistral-vibe:accounts add ${parsed.name} - it performs both. ` +
+                  "Reject by doing nothing - nothing has been changed."
+              } else {
+                message = account.main
+                  ? `"${account.name}" is the main account. Running /opencode-mistral-vibe:accounts login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin launches the setup with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`
+                  : `Adding "${account.name}". The browser is opening - sign in as the OTHER account. ` +
+                    `The login is written DIRECTLY to ${account.credentials}: your current login is not touched ` +
+                    `(no backup, no restore). Waiting up to 10 minutes - I will confirm here when the account is added.`
+                confirmLogin(account, steer)
+              }
+            } else {
+              const validated = validateRename(parsed.oldName, parsed.newName, config.accounts)
+              message = validated.ok
+                ? buildRenameInstruction(
+                    validated.account.name,
+                    validated.draft.name,
+                    validated.account,
+                    validated.draft,
+                  )
+                : `The account cannot be renamed: ${validated.cause}`
+            }
+          } catch (error) {
+            message = `The accounts instruction could not be assembled: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          }
+          await steer(message)
         },
       })
     })
     return async () => {
+      catalogTimer.clear()
+      if (budgetTimer) clearInterval(budgetTimer)
       abort.abort()
       shutdown()
       await events
+      // Wipe the auto state last: nothing recorded during teardown survives.
+      resetAutoState()
     }
   },
 })

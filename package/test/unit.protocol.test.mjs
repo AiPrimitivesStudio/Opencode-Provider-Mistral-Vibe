@@ -72,3 +72,29 @@ test("error event header values must be strings", () => {
     false,
   )
 })
+
+test("Event parses the terminal budget event with optional fields", () => {
+  const budget = Event.parse({ type: "budget", usage_percentage: 42.5, initial_budget: 10 })
+  assert.equal(budget.type, "budget")
+  assert.equal(budget.usage_percentage, 42.5)
+  assert.equal(budget.initial_budget, 10)
+  assert.equal(budget.currency, undefined)
+  assert.equal(budget.reset_at, undefined)
+  // Optional fields pass through verbatim: a numeric or textual reset_at.
+  const full = Event.parse({
+    type: "budget",
+    usage_percentage: 0,
+    initial_budget: 5,
+    currency: "USD",
+    reset_at: 1798761599,
+  })
+  assert.equal(full.currency, "USD")
+  assert.equal(full.reset_at, 1798761599)
+  assert.equal(
+    Event.parse({ type: "budget", usage_percentage: 1, initial_budget: 5, reset_at: "2026-12-31T23:59:59Z" }).reset_at,
+    "2026-12-31T23:59:59Z",
+  )
+  // usage_percentage and initial_budget are required numbers.
+  assert.equal(Event.safeParse({ type: "budget", usage_percentage: "42", initial_budget: 10 }).success, false)
+  assert.equal(Event.safeParse({ type: "budget", usage_percentage: 42 }).success, false)
+})
