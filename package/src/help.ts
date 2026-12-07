@@ -50,7 +50,11 @@ export const OPTIONS_SUMMARY: readonly OptionSummaryEntry[] = [
   { name: "basePython", description: "the base Python interpreter for the managed-runtime installer" },
   { name: "autoInstall", description: "install the pinned runtime automatically when discovery fails" },
   { name: "updateCheck", description: "check npm for plugin updates and mention them" },
-  { name: "accounts", description: "the Mistral Vibe accounts; leaving it unset uses the single default account" },
+  {
+    name: "accounts",
+    description:
+      "the Mistral Vibe accounts; each named account serves its models as <slug>/<model> inside the single provider and 2+ accounts derive the auto/ route; leaving it unset uses the single default account",
+  },
 ]
 
 /** The documentation links, exactly as listed in the plan. */

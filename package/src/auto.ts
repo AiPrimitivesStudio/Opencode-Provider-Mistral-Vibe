@@ -1,6 +1,7 @@
 import type { Account } from "./config.js"
 
-// Auto-selection for the derived mistral-vibe-auto provider (plan-auto-provider.md).
+// Auto-selection for the derived auto route (the mistral-vibe/auto/ model
+// namespace inside the single provider; plan-auto-provider.md).
 // The state store lives in-process, keyed by account id, and resetAutoState()
 // wipes it so nothing leaks across plugin reloads. Selection itself is a pure
 // function over a snapshot of that state, which makes the whole policy table
@@ -26,7 +27,7 @@ export interface AutoBudgetError {
   at: number
 }
 
-/** The in-process state the auto provider keeps per account. */
+/** The in-process state the auto route keeps per account. */
 export interface AutoAccountState {
   budget?: AutoBudget
   budgetError?: AutoBudgetError
@@ -151,7 +152,7 @@ export function recordBudgetError(accountId: string, error: unknown, now: number
   state.budgetError = { message, ...(status !== undefined && { status }), at: now }
   state.budgetFailures += 1
   console.warn(
-    `[mistral-vibe-auto] Could not fetch the Vibe plan budget for account "${accountId}"` +
+    `[mistral-vibe/auto] Could not fetch the Vibe plan budget for account "${accountId}"` +
       (status !== undefined ? ` (status ${status})` : "") +
       `: ${message} - selection continues without this account's budget.`,
   )
@@ -215,7 +216,7 @@ export function selectAccount(inputs: readonly SelectInput[], modelId: string, n
   const candidates = inputs.filter((input) => input.hasModel)
   if (candidates.length === 0)
     throw new Error(
-      `No configured Mistral Vibe account offers model "${modelId}" (mistral-vibe-auto). ` +
+      `No configured Mistral Vibe account offers model "${modelId}" for the auto route (mistral-vibe/auto/${modelId}). ` +
         `Configured accounts: ${inputs.map((input) => input.id).join(", ")}.`,
     )
   const viable = candidates.filter((input) => input.cooldownUntil <= now)
