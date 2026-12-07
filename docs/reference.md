@@ -99,7 +99,7 @@ For those who prefer the terminal, the same setup can be run by hand - but only 
 ```sh
 VIBE_CLI_OIDC_ENABLED=1 \
 PYTHON_KEYRING_BACKEND=vibe_file_keyring.FileKeyring \
-PYTHONPATH=<the live plugin's src dir, e.g. ~/.config/opencode/plugins/mistral-vibe/src> \
+PYTHONPATH=<the live plugin's src dir, e.g. ~/.config/opencode/plugins/mistral-vibe/src - the live folder keeps the mistral-vibe name> \
 ~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
 ```
 
