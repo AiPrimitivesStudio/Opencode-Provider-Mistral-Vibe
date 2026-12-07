@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { resolveConfig } from "./config.js"
+import { resolveConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 import { checkUpdate, markNotified, pluginVersion, shouldNotify, type UpdateState } from "./update.js"
 
 // The TUI part of the plugin: the new-version toast. The check and its

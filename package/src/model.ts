@@ -4,10 +4,10 @@ import type {
   LanguageModelV3GenerateResult,
   LanguageModelV3StreamPart,
 } from "@ai-sdk/provider"
-import { effective } from "./efforts.js"
+import { effective } from "@aiprimitivesstudio/mistral-vibe-runtime/efforts"
 import { messages } from "./messages.js"
-import { run } from "./process.js"
-import type { Event } from "./protocol.js"
+import { run } from "@aiprimitivesstudio/mistral-vibe-runtime/process"
+import type { Event } from "@aiprimitivesstudio/mistral-vibe-runtime/protocol"
 
 export const ID = "mistral-vibe"
 export const PACKAGE = "@opencode/vibe-agent"

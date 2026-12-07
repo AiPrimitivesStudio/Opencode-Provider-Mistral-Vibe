@@ -1,5 +1,5 @@
-﻿import { spawn } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+﻿import { spawn, spawnSync } from "node:child_process"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { createServer } from "node:net"
 import { dirname, join } from "node:path"
@@ -37,6 +37,36 @@ export async function withIsolatedServer(options, fn) {
   mkdirSync(pluginStage, { recursive: true })
   cpSync(join(PLUGIN_DIR, "package"), pluginStage, { recursive: true })
   rmSync(join(pluginStage, "test"), { recursive: true, force: true })
+  // The runtime dependency (@aiprimitivesstudio/mistral-vibe-runtime) is
+  // resolved from the LOCAL tree, never the registry: the staged install
+  // rewrites the dependency to a file: tarball packed from the sibling
+  // runtime package (the workspaces link shape). This keeps the staged
+  // e2e hermetic AND independent of the runtime's publish state - the
+  // staged copy is a throwaway, so the rewrite touches no published
+  // surface. PLUGIN_DIR is the plugin's repo root, so the runtime package
+  // is the sibling repo's package/ one level up the plugins tree.
+  const runtimeDir = join(dirname(PLUGIN_DIR), "mistral-vibe-runtime", "package")
+  // npm pack resolves the manifest from the CWD only (--prefix is ignored
+  // for the manifest lookup, "Invalid package, must have name and version"),
+  // so the pack runs with cwd inside the runtime package.
+  const packed = spawnSync("npm", ["pack", "--pack-destination", workspace], {
+    shell: true,
+    encoding: "utf8",
+    cwd: runtimeDir,
+  })
+  if (packed.status !== 0)
+    throw new Error(
+      `runtime pack for the isolated stage failed: ${packed.stderr ?? "(no stderr)"} ${packed.error?.message ?? "(no spawn error)"}`,
+    )
+  const packedName = (packed.stdout ?? "").trim().split(/\r?\n/).at(-1)
+  if (!packedName || !packedName.endsWith(".tgz"))
+    throw new Error(`the runtime pack printed no tarball name: ${packed.stdout}`)
+  const runtimeTgz = join(workspace, packedName)
+  if (!existsSync(runtimeTgz)) throw new Error(`the runtime tarball was not packed into ${workspace}`)
+  const stagedManifest = JSON.parse(readFileSync(join(pluginStage, "package.json"), "utf8"))
+  const runtimeRange = stagedManifest.dependencies?.["@aiprimitivesstudio/mistral-vibe-runtime"]
+  if (runtimeRange) stagedManifest.dependencies["@aiprimitivesstudio/mistral-vibe-runtime"] = `file:${runtimeTgz}`
+  writeFileSync(join(pluginStage, "package.json"), JSON.stringify(stagedManifest, null, 2))
   writeFileSync(
     join(workspace, "opencode.json"),
     // A PATH entry, not the bare package name: a bare name resolves through

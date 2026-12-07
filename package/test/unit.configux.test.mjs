@@ -12,8 +12,8 @@ import { join } from "node:path"
 const { parseAccountsArg, validateRename, buildAddInstruction, buildRemoveInstruction, buildRenameInstruction } =
   await import("../src/configux.ts")
 
-const { validateNewAccountName, resolveConfig } = await import("../src/config.ts")
-const { originalStorePath } = await import("../src/accounts.ts")
+const { validateNewAccountName, resolveConfig } = await import("@aiprimitivesstudio/mistral-vibe-runtime/config")
+const { originalStorePath } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
 
 const STORE_WORK = join(homedir(), ".vibe", "file_keyring.work.json")
 const STORE_PERSONAL = join(homedir(), ".vibe", "file_keyring.personal.json")
