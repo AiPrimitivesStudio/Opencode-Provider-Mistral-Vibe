@@ -26,6 +26,20 @@ test("Catalog parses a well-formed probe response", () => {
   assert.equal(parsed.models[0].authenticated, true)
 })
 
+test("Catalog carries the optional curated flag on merged entries", () => {
+  const merged = { ...sampleCatalog.models[0], curated: false }
+  const parsed = Catalog.parse({ ...sampleCatalog, models: [merged] })
+  // The flag must survive the parse, not just be tolerated.
+  assert.equal(parsed.models[0].curated, false)
+  // The plan's curated entries carry no flag at all.
+  assert.equal(Catalog.parse(sampleCatalog).models[0].curated, undefined)
+  // The flag is boolean when present.
+  assert.equal(
+    Catalog.safeParse({ ...sampleCatalog, models: [{ ...sampleCatalog.models[0], curated: "no" }] }).success,
+    false,
+  )
+})
+
 test("Catalog accepts hidden flag and rejects negative context", () => {
   assert.ok(Catalog.safeParse({ ...sampleCatalog, models: [{ ...sampleCatalog.models[0], hidden: true }] }).success)
   assert.equal(

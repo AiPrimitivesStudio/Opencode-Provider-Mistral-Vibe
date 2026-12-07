@@ -6,6 +6,7 @@ leave this process. This adapter targets mistral-vibe 3.1.x's Python interfaces.
 
 import asyncio
 import json
+import logging
 import math
 import os
 import pathlib
@@ -16,6 +17,12 @@ from importlib.metadata import version
 
 def emit(value):
     print(json.dumps(value, separators=(",", ":")), flush=True)
+
+
+# The runtime's own logger ("vibe"): the file-handler diagnostics the CLI and
+# the bridge share. Stdout is a private NDJSON transport - nothing but emit()
+# may write to it - so every bridge diagnostic goes through this logger.
+logger = logging.getLogger("vibe")
 
 
 _TOKEN_PATTERNS = (
@@ -269,6 +276,140 @@ async def resolve_prices():
     return (cached, "cache") if cached else ({}, "none")
 
 
+# The account's own model list. The curated catalog endpoint advertises the
+# plan's chosen subset; the same credential can also list every model the
+# account can run (GET {api_base}/models). On a probe the uncovered
+# chat-capable ids join the catalog BEFORE it is stored and applied, so they
+# seed Vibe's config and the plugin both shows and completes them.
+# Fail-open by design: any fetch/parse error is logged with its real cause and
+# the catalog emits unchanged - the account list must never break the catalog.
+ACCOUNT_MODELS_TIMEOUT_S = 5
+ACCOUNT_MODELS_PATH = "/models"
+
+# Non-chat families the raw /v1/models list can contain. HEURISTIC AND
+# EXTENDABLE: a family excludes an id when it appears as one of the id's
+# dash-separated tokens (lowercased), wherever the token sits - so
+# "mistral-embed-2312", "mistral-ocr-latest", "codestral-fim-latest" and
+# "voxtral-small-latest" are all excluded, while chat-capable families
+# (magistral-*, ministral-*, devstral-*, a fim-less codestral-*) are kept.
+# Extend this tuple when Mistral ships a new non-chat family; a chat model an
+# unknown family lets through still completes over the same endpoint.
+NON_CHAT_MODEL_FAMILIES = ("embed", "ocr", "moderation", "fim", "realtime", "transcribe", "tts", "voxtral")
+
+
+def is_chat_capable_model_id(model_id):
+    """True unless the id names a known non-chat family (the heuristic denylist)."""
+    tokens = model_id.lower().split("-")
+    return not any(family in tokens for family in NON_CHAT_MODEL_FAMILIES)
+
+
+def extract_account_model_ids(payload):
+    """The distinct model ids in one /v1/models payload, in serve order.
+
+    Pure and tolerant: whatever is not a model id is skipped, never invented -
+    a malformed payload yields [] instead of an error.
+    """
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return []
+    ids = []
+    for item in data:
+        model_id = item.get("id") if isinstance(item, dict) else None
+        if isinstance(model_id, str) and model_id and model_id not in ids:
+            ids.append(model_id)
+    return ids
+
+
+def merged_catalog_entry(model_id):
+    """One off-catalog entry in the catalog's own shape: conservative facts only.
+
+    The conservative event facts (name=id, context 0, output 0, images false,
+    efforts [], function_calling true, hidden false) expressed so the entry
+    survives the catalog layer: `label` is the id (the event's name), the
+    context is None (the mapping forbids 0, the event renders 0), the output
+    is unset (likewise), vision is false, and reasoning is the single "off"
+    level - an empty list would crash the layer's default-level lookup, and
+    "off" is the one level every chat model accepts. function_calling true is
+    what keeps the layer from dropping the entry at all.
+    """
+    return {
+        "id": model_id,
+        "label": model_id,
+        "aliases": [],
+        "max_context_length": None,
+        "parameters": {"reasoning": ["off"]},
+        "capabilities": {"completion_chat": True, "function_calling": True, "vision": False},
+    }
+
+
+def merge_account_models(catalog_models, account_ids, offered_ids=()):
+    """The catalog entries for the account's chat models the catalog omits.
+
+    Pure so the offline suite pins the whole merge. An account id merges when
+    it is chat-capable (the denylist above) and uncovered: not a catalog
+    entry's id nor one of its aliases, and not an id the event already offers
+    (built-in models the catalog does not mention). The entries are in the
+    catalog's own conservative shape (merged_catalog_entry) and join the
+    catalog BEFORE it is stored and applied, so they seed Vibe's config and
+    the surfaced models complete instead of only being listed; the emit loop
+    then tags them `curated: false` and attaches their live price.
+    """
+    covered = set(offered_ids)
+    for entry in catalog_models:
+        covered.add(entry.id)
+        covered.update(getattr(entry, "aliases", None) or [])
+    entries = []
+    for model_id in account_ids:
+        if not isinstance(model_id, str) or not model_id or model_id in covered:
+            continue
+        if not is_chat_capable_model_id(model_id):
+            continue
+        entries.append(merged_catalog_entry(model_id))
+        covered.add(model_id)
+    return entries
+
+
+def account_models_url(api_base):
+    """The account list URL: {api_base}/models, a trailing slash normalized."""
+    return f"{api_base.rstrip('/')}{ACCOUNT_MODELS_PATH}"
+
+
+async def _account_models_request(api_base, credential):
+    """One GET {api_base}/models under the catalog's credential machinery.
+
+    The same client construction and credential_request call the catalog
+    client makes - the pinned credential is reused, never a new auth path.
+    """
+    import httpx2
+    from vibe.core.platform_auth._mistral import credential_request
+    from vibe.utils.http import VibeAsyncHTTPClient, build_ssl_context
+
+    url = account_models_url(api_base)
+    client = VibeAsyncHTTPClient(timeout=httpx2.Timeout(ACCOUNT_MODELS_TIMEOUT_S), verify=build_ssl_context())
+    try:
+        response = await bounded(credential_request(credential, "GET", url, client=client), ACCOUNT_MODELS_TIMEOUT_S)
+        response.raise_for_status()
+        return response.json()
+    finally:
+        await client.aclose()
+
+
+async def fetch_account_model_ids(api_base, credential):
+    """The ids the account's /v1/models lists; [] when anything fails.
+
+    Fail-open: the account list must never break the catalog. Every failure
+    is logged with its real cause (redacted) at the diagnostics level.
+    """
+    try:
+        return extract_account_model_ids(await _account_models_request(api_base, credential))
+    except Exception as error:  # noqa: BLE001 - fail-open: the catalog emits unchanged
+        logger.warning(
+            "Account model list fetch failed (%s); the curated catalog emits unchanged",
+            redact_secrets(f"{type(error).__name__}: {error}"),
+        )
+        return []
+
+
 def _finite_number(value):
     """True for a plain int/float that is finite (bools never count)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -375,6 +516,11 @@ async def main():
     from vibe.core import model_catalog
     from vibe.core.config.layers.model_catalog import apply_model_catalog
 
+    # The ids the account-models merge added to the catalog on this probe
+    # (3.1.2+ only); the emit marks them curated: false. Empty on every other
+    # path.
+    merged_ids: list[str] = []
+
     # Building Vibe's config leaves its model-catalog layer empty. Populate it
     # exactly as the CLI does, without persisting an experimental flag in Vibe.
     # The catalog helpers changed within 3.1.x: since 3.1.2 fetching and storing
@@ -404,6 +550,10 @@ async def main():
             store_cached_model_catalog,
         )
         from vibe.core.model_catalog.client import fetch_model_catalog
+        from vibe.core.model_catalog.models import (
+            ModelCatalogResponse,
+            parse_model_catalog_response,
+        )
         from vibe.core.platform_auth._mistral import (
             mistral_credentials,
             resolve_principal,
@@ -437,6 +587,27 @@ async def main():
                     latest = await fetch_model_catalog(api_base, credential) if credential is not None else None
             except TimeoutError:
                 pass
+            merged_ids = []
+            if latest is not None and request["type"] == "probe" and credential is not None and api_base:
+                # Alongside the catalog fetch: the account's own model list,
+                # under the same pinned credential. Its uncovered chat models
+                # join the catalog BEFORE it is stored and applied, so the
+                # entries seed Vibe's config and the surfaced models complete
+                # instead of only being listed (the completion path re-reads
+                # the stored catalog from the cache). Fail-open: a failed list
+                # merges nothing (the real cause is logged) and the catalog
+                # emits unchanged; an entry the parse rejects is skipped, never
+                # fatal (the catalog's own tolerance).
+                merged_entries = merge_account_models(
+                    latest.models,
+                    await fetch_account_model_ids(api_base, credential),
+                    offered_ids=orchestrator.config.available_models(),
+                )
+                if merged_entries:
+                    parsed = parse_model_catalog_response({"models": merged_entries})
+                    if parsed is not None and parsed.models:
+                        merged_ids = [entry.id for entry in parsed.models]
+                        latest = ModelCatalogResponse(models=[*latest.models, *parsed.models])
             if latest is not None:
                 catalog = latest
                 source = "remote"
@@ -471,6 +642,11 @@ async def main():
         # 30-minute catalog tick and startup both probe), with the disk cache
         # as last-good. A model with no known price ships without a `price`
         # field - the plugin renders that honestly instead of inventing one.
+        # The merged account models arrive through the config (they are part
+        # of the catalog this probe stored and applied), so this mapping is
+        # their authenticated, priced treatment too; the ids the merge added
+        # are tagged curated: false here - the catalog shape has no field to
+        # carry the flag through the apply.
         prices, prices_source = await resolve_prices()
         emit(
             {
@@ -489,6 +665,7 @@ async def main():
                         "hidden": shadowed and alias == legacy.alias,
                         "authenticated": bool(resolve_api_key(config.get_provider_for_model(model).api_key_env_var)),
                         **({"price": price} if (price := match_model_price(alias, catalog, prices)) else {}),
+                        **({"curated": False} if alias in merged_ids else {}),
                     }
                     for alias, model in models.items()
                 ],
