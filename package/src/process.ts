@@ -35,7 +35,14 @@ export async function python() {
   const paths = config.vibePath
     ? [config.vibePath]
     : [
-        ...(process.env.PATH ?? "").split(delimiter).map((path) => join(path, "vibe")),
+        // The PATH scan must use the platform's launcher spelling: the
+        // Windows launcher is vibe.exe, so an extensionless candidate can
+        // never match it and every Windows user without the 'python' option
+        // failed discovery (the same ternary the sibling interpreter uses
+        // below).
+        ...(process.env.PATH ?? "")
+          .split(delimiter)
+          .map((path) => join(path, process.platform === "win32" ? "vibe.exe" : "vibe")),
         join(homedir(), ".local/bin/vibe"),
       ]
   for (const path of paths) {
