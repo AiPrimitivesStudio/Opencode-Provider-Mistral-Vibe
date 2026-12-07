@@ -243,13 +243,24 @@ export default Plugin.define({
     }
     // The guided login's launch + confirmations - the accounts command's ONE
     // action (its login verb, and its add verb which launches the sign-in for
-    // the derived draft account). onboardLogin runs `vibe --setup` with the
-    // file-keyring environment, polls until the account's store changed, and
-    // never touches anything else; every outcome confirms in the session.
+    // the derived draft account). onboardLogin launches the SHIPPED HEADLESS
+    // OIDC driver with the file-keyring environment, relays the driver's
+    // AUTH_URL the moment it is reported, polls until the account's store
+    // changed, and never touches anything else; every outcome confirms in the
+    // session, with the driver's real captured output on failure.
     const confirmLogin = (account: Account, steer: (text: string) => Promise<unknown>) => {
-      void onboardLogin(account).then(
+      void onboardLogin(account, {
+        // The driver reports its authorization URL within seconds: relay it
+        // immediately - the user can click it when no browser opens.
+        onAuthUrl: (url) => {
+          void steer(
+            `The browser is opening for the "${account.name}" sign-in. ` +
+              `If it did not open by itself, open this URL and sign in there: ${url}`,
+          )
+        },
+      }).then(
         async (result) => {
-          if (result === "completed") {
+          if (result.status === "completed") {
             await steer(
               account.main
                 ? `Main account "${account.name}" logged in. Reconnect it in /connect.`
@@ -660,7 +671,7 @@ export default Plugin.define({
                   "Reject by doing nothing - nothing has been changed."
               } else {
                 message = account.main
-                  ? `"${account.name}" is the main account. Running /opencode-mistral-vibe:accounts login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin launches the setup with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`
+                  ? `"${account.name}" is the main account. Running /opencode-mistral-vibe:accounts login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin runs the sign-in headlessly with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`
                   : `Adding "${account.name}". The browser is opening - sign in as the OTHER account. ` +
                     `The login is written DIRECTLY to ${account.credentials}: your current login is not touched ` +
                     `(no backup, no restore). Waiting up to 10 minutes - I will confirm here when the account is added.`

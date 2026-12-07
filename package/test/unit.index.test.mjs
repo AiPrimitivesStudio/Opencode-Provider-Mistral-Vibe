@@ -1424,9 +1424,11 @@ test("the accounts command: add with a new name steers the instruction AND launc
   const { _setLoginDeps } = await import("../src/accounts.ts")
   const launches = []
   _setLoginDeps({
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
-    launch: async (binary, env) => {
-      launches.push({ binary, env })
+    pollMs: 1,
+    timeoutMs: 50, // the launch never resolves - the abandoned store poll must still end quickly
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env) => {
+      launches.push({ argv, env })
       // Never resolves: the launch call IS the assertion, and no completion
       // steer can race the single-instruction assertion below.
       await new Promise(() => {})
@@ -1460,6 +1462,11 @@ test("the accounts command: add with a new name steers the instruction AND launc
       )
       assert.ok(!steered.text.includes("is already configured"), "a new name is not the idempotent path")
       assert.equal(launches.length, 1, "the add verb launches the guided sign-in immediately")
+      assert.deepEqual(
+        launches[0].argv,
+        ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+        "the launch argv is the interpreter + the shipped headless driver (never the vibe TUI)",
+      )
       assert.equal(launches[0].env.VIBE_CLI_OIDC_ENABLED, "1")
       assert.equal(launches[0].env.PYTHON_KEYRING_BACKEND, "vibe_file_keyring.FileKeyring")
       assert.equal(
@@ -1482,9 +1489,9 @@ test("the accounts command: add with an already-configured name steers the accou
   _setLoginDeps({
     pollMs: 1,
     timeoutMs: 20,
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
-    launch: async (binary, env) => {
-      launches.push({ binary, env })
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env) => {
+      launches.push({ argv, env })
     },
     read: async () => "UNCHANGED",
   })
@@ -1671,12 +1678,14 @@ test("the accounts command: login with a named account launches the guided sign-
   const { _setLoginDeps } = await import("../src/accounts.ts")
   let reads = 0
   const launches = []
+  const authUrl = "https://auth.mistral.ai/authorize?client_id=vibe&redirect_uri=http%3A%2F%2F127.0.0.1%3A8766"
   _setLoginDeps({
     pollMs: 1,
     timeoutMs: 50,
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
-    launch: async (binary, env) => {
-      launches.push({ binary, env })
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env, onAuthUrl) => {
+      launches.push({ argv, env })
+      onAuthUrl?.(authUrl)
     },
     read: async () => (reads++ === 0 ? "OLD-LOGIN" : "NEW-LOGIN"),
   })
@@ -1692,9 +1701,19 @@ test("the accounts command: login with a named account launches the guided sign-
       assert.ok(ctx.calls.prompts.length >= 1, "the command steers its guidance into the session")
       assert.ok(ctx.calls.prompts[0].text.includes("browser"), "the guidance says the browser is opening")
       assert.ok(!/backed up/.test(ctx.calls.prompts[0].text), "no backup language - nothing is backed up")
-      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      await poll(() => ctx.calls.prompts.length >= 3, { timeoutMs: 10_000 })
+      const relay = ctx.calls.prompts[1]
+      assert.ok(
+        relay.text.includes("browser") && relay.text.includes(authUrl),
+        `the relay says the browser is opening AND hands over the auth URL, got: ${relay.text}`,
+      )
       assert.match(ctx.calls.prompts.at(-1).text, /added/, "the completion message lands in the session")
-      assert.equal(launches.length, 1, "the plugin launched the setup ITSELF (the Windows #841 fix)")
+      assert.equal(launches.length, 1, "the plugin launched the guided sign-in ITSELF (the headless driver)")
+      assert.deepEqual(
+        launches[0].argv,
+        ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+        "the launch argv is the interpreter + the shipped driver",
+      )
       const env = launches[0].env
       assert.equal(env.VIBE_CLI_OIDC_ENABLED, "1")
       assert.equal(
@@ -1723,12 +1742,14 @@ test("the accounts command: login with the main account onboards into the origin
   const { _setLoginDeps } = await import("../src/accounts.ts")
   let reads = 0
   const launches = []
+  const authUrl = "https://auth.mistral.ai/authorize?client_id=vibe"
   _setLoginDeps({
     pollMs: 1,
     timeoutMs: 50,
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
-    launch: async (binary, env) => {
-      launches.push({ binary, env })
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env, onAuthUrl) => {
+      launches.push({ argv, env })
+      onAuthUrl?.(authUrl)
     },
     read: async () => (reads++ === 0 ? "OLD-LOGIN" : "NEW-LOGIN"),
   })
@@ -1742,7 +1763,8 @@ test("the accounts command: login with the main account onboards into the origin
         delivery: "steer",
       })
       assert.match(ctx.calls.prompts[0].text, /main account/, "the main account is named")
-      await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      await poll(() => ctx.calls.prompts.length >= 3, { timeoutMs: 10_000 })
+      assert.ok(ctx.calls.prompts[1].text.includes(authUrl), "the auth URL is relayed for the main account too")
       assert.match(ctx.calls.prompts.at(-1).text, /logged in/, "the main account completes")
       assert.equal(launches.length, 1)
       assert.equal(launches[0].env.VIBE_FILE_KEYRING_PATH, undefined, "the main account logs into the ORIGINAL store")
@@ -1766,9 +1788,9 @@ test("the accounts command: login with an unknown name steers the creation propo
   _setLoginDeps({
     pollMs: 1,
     timeoutMs: 20,
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
-    launch: async (binary, env) => {
-      launches.push({ binary, env })
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env) => {
+      launches.push({ argv, env })
     },
     read: async () => "UNCHANGED",
   })
@@ -1809,7 +1831,7 @@ test("the accounts command: a timed-out login steers the timeout confirmation po
   _setLoginDeps({
     pollMs: 1,
     timeoutMs: 30,
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
     launch: async () => {},
     read: async () => "UNCHANGED",
   })
@@ -1841,9 +1863,11 @@ test("the accounts command: a timed-out login steers the timeout confirmation po
 test("the accounts command: a failed guided login steers the real cause and changes nothing (named account)", async () => {
   const { _setLoginDeps } = await import("../src/accounts.ts")
   _setLoginDeps({
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    pollMs: 1,
+    timeoutMs: 50, // the abandoned store poll (the fail-fast rejection) must end quickly
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
     launch: async () => {
-      throw new Error("spawn exploded")
+      throw new Error("The sign-in driver exited with code 1.\nInteractive mode needs a terminal")
     },
   })
   try {
@@ -1856,11 +1880,17 @@ test("the accounts command: a failed guided login steers the real cause and chan
         delivery: "steer",
       })
       await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      const text = ctx.calls.prompts.at(-1).text
       assert.match(
-        ctx.calls.prompts.at(-1).text,
-        /The onboarding for "Work" failed: spawn exploded\. Nothing was changed\./,
+        text,
+        /The onboarding for "Work" failed: The sign-in driver exited with code 1\./,
         "the real cause and the no-change guarantee steer together",
       )
+      assert.ok(
+        text.includes("Interactive mode needs a terminal"),
+        "the captured REAL error tail is in the failure message (never a mask)",
+      )
+      assert.ok(text.includes("Nothing was changed."), "the no-change guarantee is stated")
     } finally {
       await teardown()
       delete process.env.FAKE_BRIDGE_SCENARIO
@@ -1873,7 +1903,9 @@ test("the accounts command: a failed guided login steers the real cause and chan
 test("the accounts command: a failed guided login steers the real cause and changes nothing (main account)", async () => {
   const { _setLoginDeps } = await import("../src/accounts.ts")
   _setLoginDeps({
-    loginBinary: () => "C:/runtime/Scripts/vibe.exe",
+    pollMs: 1,
+    timeoutMs: 50, // the abandoned store poll (the fail-fast rejection) must end quickly
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
     launch: async () => {
       throw new Error("spawn exploded")
     },
