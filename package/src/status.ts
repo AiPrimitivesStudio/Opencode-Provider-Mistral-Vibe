@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { readFile, stat } from "node:fs/promises"
-import type { Account } from "./config.js"
+import type { Account, ResolvedConfig } from "./config.js"
 import { autoState as readAutoState, type AutoAccountState } from "./auto.js"
 import { originalStorePath } from "./accounts.js"
 import { environment, run } from "./process.js"
@@ -112,7 +112,7 @@ export interface RefreshAccount {
 
 /** Everything the refresh summary is built from. */
 export interface RefreshData {
-  auto: Field<{ id: string; name: string } | undefined>
+  auto: Field<ResolvedConfig["auto"]>
   accounts: Field<RefreshAccount[]>
 }
 
@@ -139,8 +139,8 @@ export interface StatusDeps {
   connection?: (accountId: string) => Promise<unknown>
   /** The in-process auto store for one account. Production default: autoState(). */
   autoState?: (accountId: string) => Readonly<AutoAccountState>
-  /** The derived auto provider, or undefined when fewer than 2 accounts are configured (config.auto). */
-  auto?: () => { id: string; name: string } | undefined
+  /** The derived auto route's reader, or undefined when fewer than 2 accounts are configured (config.auto). */
+  auto?: () => ResolvedConfig["auto"]
   /** The resolved interpreter, never installing (resolvePython, via the wiring). */
   python?: () => Promise<string>
   /** The managed runtime's interpreter, or undefined (managedRuntime(runtimeBase()), via the wiring). */
@@ -201,8 +201,8 @@ const defaultConnection = async (): Promise<unknown> => {
   throw new Error("the connection reader is supplied by the command wiring (ctx.integration.connection.active)")
 }
 
-const defaultAuto = (): { id: string; name: string } | undefined => {
-  throw new Error("the auto-provider reader is supplied by the command wiring (config.auto)")
+const defaultAuto = (): ResolvedConfig["auto"] => {
+  throw new Error("the auto-route reader is supplied by the command wiring (config.auto)")
 }
 
 const defaultPython = async (): Promise<string> => {
@@ -355,9 +355,9 @@ const REFRESH_HEADER =
 const MODELS_HEADER =
   "opencode-mistral-vibe models: the per-account lists below come from the plugin's in-memory catalogs."
 const FOOTER =
-  "The derived auto provider (mistral-vibe-auto, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
+  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
 const MODELS_FOOTER =
-  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the derived auto provider's union (mistral-vibe-auto, 2+ accounts) spans exactly these per-account lists, authenticated entries only."
+  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const NO_PRICE = "no price entry yet (a blank cost in OpenCode means the same - never free usage)"
 
 const notProbed = (cause: string) => `not probed (the interpreter could not be resolved: ${cause})`
@@ -669,7 +669,7 @@ export function buildRefreshMessage(data: RefreshData): string {
     data.auto.ok
       ? data.auto.value
         ? "Budget refresh: ran (the same fetch the 5-minute auto cadence uses)."
-        : "Budget refresh: skipped - no auto provider is configured (2+ accounts derive it; budgets are only fetched for its account ranking)."
+        : "Budget refresh: skipped - no auto route is configured (2+ accounts derive it; budgets are only fetched for its account ranking)."
       : `Budget refresh: unknown (real cause: ${data.auto.cause})`,
   )
   return lines.join("\n")

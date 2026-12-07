@@ -13,6 +13,19 @@ import { configure as configureRuntime } from "../src/runtime.ts"
 // Same-path comparison that tolerates Windows case/separator differences.
 const samePath = (a, b) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase()
 
+// Deterministic platform stub for discovery tests: python() reads
+// process.platform at call time, so the stub decides which candidate the
+// PATH scan builds, on any host. Restored afterwards.
+const withPlatform = (platform, run) => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform")
+  Object.defineProperty(process, "platform", { value: platform, configurable: true })
+  return Promise.resolve()
+    .then(run)
+    .finally(() => {
+      Object.defineProperty(process, "platform", descriptor)
+    })
+}
+
 // Each test file runs in its own process: configure the interpreter
 // explicitly instead of relying on ambient environment.
 configure({ config: resolveConfig({ python: vibePython() }) })
@@ -123,7 +136,13 @@ test("resolvePython() uses the plugin-managed runtime when it exists", async () 
     // vibe binary, even when the managed runtime exists (the D3 hint contract).
     const [defaultAccount] = resolveConfig({}).accounts
     assert.equal(vibeLoginHint(defaultAccount), "/opencode-mistral-vibe:accounts login Mistral Vibe")
-    const [namedAccount] = resolveConfig({ accounts: [{ name: "Work" }] }).accounts
+    // MERGE SEMANTICS: a named-only accounts list resolves with the default
+    // main account PREPENDED, so the named account is found by name, not by
+    // position.
+    const merged = resolveConfig({ accounts: [{ name: "Work" }] }).accounts
+    assert.equal(merged.length, 2, "the named-only list merges the default main account in")
+    assert.equal(merged[0].main, true, "the default main account is prepended first")
+    const namedAccount = merged.find((account) => account.name === "Work")
     assert.equal(vibeLoginHint(namedAccount), "/opencode-mistral-vibe:accounts login Work")
   } finally {
     baseline()
@@ -155,6 +174,60 @@ test("resolvePython() resolves the discovered compatible runtime", async () => {
   try {
     assert.equal(await resolvePython(), realSibling, "a compatible discovery must be used as-is")
   } finally {
+    baseline()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("python() scans PATH for vibe.exe on win32 (the Windows launcher spelling)", async () => {
+  // Hermetic: a fake bin dir holding vibe.exe + a sibling python.exe, put on
+  // PATH alone, no python/vibePath option, no managed runtime. The platform
+  // stub makes the win32 candidate shape deterministic on any host: before
+  // the fix the scan builds the extensionless vibe, access() misses it, and
+  // discovery throws - a Windows user without the python option can never
+  // resolve an interpreter from PATH.
+  const dir = join(tmpdir(), `vibe-path-scan-win32-${process.pid}-${Date.now()}`)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "vibe.exe"), "")
+  writeFileSync(join(dir, "python.exe"), "")
+  chmodSync(join(dir, "vibe.exe"), 0o755)
+  chmodSync(join(dir, "python.exe"), 0o755)
+  const realSibling = join(dirname(await realpath(join(dir, "vibe.exe"))), "python.exe")
+  const previousPath = process.env.PATH
+  process.env.PATH = dir
+  configure({ config: resolveConfig({}) })
+  try {
+    await withPlatform("win32", async () => {
+      assert.equal(await python(), realSibling, "the PATH scan must build the vibe.exe candidate on win32")
+    })
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
+    baseline()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("python() keeps scanning PATH for the extensionless vibe on posix", async () => {
+  // The POSIX behavior is preserved: the same fake layout with the
+  // extensionless launcher + python sibling resolves on posix.
+  const dir = join(tmpdir(), `vibe-path-scan-posix-${process.pid}-${Date.now()}`)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "vibe"), "")
+  writeFileSync(join(dir, "python"), "")
+  chmodSync(join(dir, "vibe"), 0o755)
+  chmodSync(join(dir, "python"), 0o755)
+  const realSibling = join(dirname(await realpath(join(dir, "vibe"))), "python")
+  const previousPath = process.env.PATH
+  process.env.PATH = dir
+  configure({ config: resolveConfig({}) })
+  try {
+    await withPlatform("linux", async () => {
+      assert.equal(await python(), realSibling, "the PATH scan must keep the extensionless vibe candidate on posix")
+    })
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
     baseline()
     rmSync(dir, { recursive: true, force: true })
   }

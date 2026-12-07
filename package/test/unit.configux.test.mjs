@@ -12,7 +12,7 @@ import { join } from "node:path"
 const { parseAccountsArg, validateRename, buildAddInstruction, buildRemoveInstruction, buildRenameInstruction } =
   await import("../src/configux.ts")
 
-const { validateNewAccountName } = await import("../src/config.ts")
+const { validateNewAccountName, resolveConfig } = await import("../src/config.ts")
 const { originalStorePath } = await import("../src/accounts.ts")
 
 const STORE_WORK = join(homedir(), ".vibe", "file_keyring.work.json")
@@ -104,11 +104,11 @@ test("(6) validateNewAccountName failures: empty, reserved id, duplicate id, dup
   assert.match(empty.cause, /empty/i)
   const reserved = validateNewAccountName("auto", [])
   assert.equal(reserved.ok, false)
-  assert.match(reserved.cause, /mistral-vibe-auto/)
+  assert.match(reserved.cause, /derives the reserved namespace "auto"/)
   assert.match(reserved.cause, /reserved/)
   const duplicateId = validateNewAccountName("work", [{ name: "Other", id: "mistral-vibe-work", credentials: "x" }])
   assert.equal(duplicateId.ok, false)
-  assert.match(duplicateId.cause, /same provider id "mistral-vibe-work"/)
+  assert.match(duplicateId.cause, /same account id "mistral-vibe-work"/)
   const duplicateName = validateNewAccountName("WORK", [work])
   assert.equal(duplicateName.ok, false)
   assert.match(duplicateName.cause, /already configured/)
@@ -126,10 +126,26 @@ test("(6b) parseAccountsArg rename variants: ok, missing second name -> usage, u
   assert.deepEqual(parseAccountsArg("teleport Work Personal", []), { verb: "usage" })
 })
 
-// (7) buildAddInstruction content: exact fragment, surgical edit, reload-on-save, the launch-now chain, restart fallback
-test("(7) buildAddInstruction: exact fragment, surgical edit, pinned reload/restart wording, the launch-now chain", () => {
-  const message = buildAddInstruction(work, ["Mistral Vibe"])
-  assert.ok(message.includes('{ "name": "Work" }'), "the exact JSON fragment is named")
+// (7) buildAddInstruction content: the COMPLETE resolved-array proposal, surgical edit, reload-on-save, the launch-now chain
+test("(7) buildAddInstruction: the complete resolved array (main first, new entry last), surgical edit, pinned reload/restart wording, the launch-now chain", () => {
+  const accounts = resolveConfig({ accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }] }).accounts
+  const draft = validateNewAccountName("Studio", accounts)
+  assert.equal(draft.ok, true, "the draft account validates")
+  const message = buildAddInstruction(draft.draft, accounts)
+  assert.ok(
+    message.includes("set the `accounts` array of the opencode-mistral-vibe plugin options to exactly"),
+    "the edit sets the COMPLETE array, not just an appended entry",
+  )
+  assert.ok(
+    message.includes('{ "name": "Mistral Vibe", "main": true }'),
+    "the main entry is proposed first with main: true",
+  )
+  assert.ok(message.includes('{ "name": "Work" }'), "the existing named entry is proposed")
+  assert.ok(message.includes('{ "name": "Studio" }'), "the new entry is proposed")
+  const order = ['{ "name": "Mistral Vibe", "main": true }', '{ "name": "Work" }', '{ "name": "Studio" }']
+  for (let index = 1; index < order.length; index++) {
+    assert.ok(message.indexOf(order[index - 1]) < message.indexOf(order[index]), `${order[index - 1]} comes first`)
+  }
   assert.ok(message.includes("surgically"), "the edit is surgical")
   assert.ok(message.includes("preserve every comment"), "comments/JSONC survive the edit")
   assert.ok(message.includes("accounts"), "the accounts array is named")
@@ -139,40 +155,50 @@ test("(7) buildAddInstruction: exact fragment, surgical edit, pinned reload/rest
     message.includes("already logged in"),
     "the chain says the account appears already logged in after the reload",
   )
+  assert.ok(
+    message.includes("as studio/<model>"),
+    "the launch-now chain names the account's model namespace inside the one provider",
+  )
   assert.ok(!message.includes("/opencode-mistral-vibe:login "), "the removed standalone login command is never named")
-  assert.ok(message.includes("Currently configured accounts: Mistral Vibe."), "the configured accounts are listed")
-  const order = ['{ "name": "Work" }', "reloads them on save", "launching now"]
-  for (let index = 1; index < order.length; index++) {
-    assert.ok(message.indexOf(order[index - 1]) < message.indexOf(order[index]), `${order[index - 1]} comes first`)
-  }
-  const idempotent = buildAddInstruction(work, ["Mistral Vibe", "work"])
+  assert.ok(
+    message.includes("Currently configured accounts: Mistral Vibe, Work."),
+    "the configured accounts are listed",
+  )
+  const idempotent = buildAddInstruction(work, accounts)
   assert.ok(idempotent.includes("already configured"), "an already-configured name is recognized (D3 idempotent path)")
   assert.ok(
     idempotent.includes("/opencode-mistral-vibe:accounts login Work"),
     "the idempotent steer points at the login verb",
   )
   assert.ok(!idempotent.includes('{ "name": "Work" }'), "the idempotent steer carries no edit instruction")
+  const bare = buildAddInstruction(validateNewAccountName("Solo", []).draft, [])
   assert.ok(
-    buildAddInstruction(work, []).includes("Currently configured accounts: none."),
-    "no configured accounts renders as none",
+    bare.includes('{ "name": "Mistral Vibe", "main": true }'),
+    "with nothing configured the proposal still carries the default main entry",
   )
+  assert.ok(bare.includes('{ "name": "Solo" }'), "the new entry closes the bare proposal")
+  assert.ok(bare.includes("Currently configured accounts: none."), "no configured accounts renders as none")
 })
 
-// (7b) buildRenameInstruction for a NAMED account: config edit + exact old and new store paths + both provider ids
-test("(7b) buildRenameInstruction named account: config edit + exact store paths + both provider ids", () => {
+// (7b) buildRenameInstruction for a NAMED account: config edit + exact old and new store paths + both account ids + the namespace consequence
+test("(7b) buildRenameInstruction named account: config edit + exact store paths + both account ids + the namespace consequence", () => {
   const draft = { name: "Personal", id: "mistral-vibe-personal", credentials: STORE_PERSONAL }
   const message = buildRenameInstruction("Work", "Personal", work, draft)
   assert.ok(message.includes('{ "name": "Work" }') && message.includes('{ "name": "Personal" }'), "the config edit")
   assert.ok(message.includes(STORE_WORK), "the exact old store path")
   assert.ok(message.includes(STORE_PERSONAL), "the exact new store path")
-  assert.ok(message.includes("mistral-vibe-work"), "the old provider id")
-  assert.ok(message.includes("mistral-vibe-personal"), "the new provider id")
+  assert.ok(message.includes("mistral-vibe-work"), "the old account id")
+  assert.ok(message.includes("mistral-vibe-personal"), "the new account id")
+  assert.ok(
+    message.includes("mistral-vibe/work/<model> becomes mistral-vibe/personal/<model>"),
+    "the namespace consequence: model references move to the new namespace",
+  )
   assert.ok(message.includes("reloads them on save (config.updated)"), "the reload wording")
   assert.ok(message.includes("opencode service restart"), "the restart fallback")
 })
 
-// (7c) buildRenameInstruction for the MAIN account: config-only, the untouched original store named
-test("(7c) buildRenameInstruction main account: config-only, the untouched original store named", () => {
+// (7c) buildRenameInstruction for the MAIN account: config-only, the untouched original store named, no model-reference change
+test("(7c) buildRenameInstruction main account: config-only, the untouched original store named, cosmetic only", () => {
   const draft = { name: "Personal", id: "mistral-vibe-personal", credentials: undefined }
   const message = buildRenameInstruction("Mistral Vibe", "Personal", main, draft)
   assert.ok(
@@ -185,7 +211,11 @@ test("(7c) buildRenameInstruction main account: config-only, the untouched origi
     !message.includes("Rename the account's credential store file"),
     "no store-rename instruction for the main account",
   )
-  assert.ok(message.includes("mistral-vibe becomes mistral-vibe-personal"), "both provider ids are named")
+  assert.ok(message.includes("mistral-vibe becomes mistral-vibe-personal"), "both account ids are named")
+  assert.ok(
+    message.includes("cosmetic only - no model reference changes"),
+    "the main rename guarantees unchanged model references",
+  )
   assert.ok(message.includes("reloads them on save (config.updated)"), "the reload wording")
 })
 
@@ -197,6 +227,11 @@ test("(8) buildRemoveInstruction keep-by-default: the store path is named and ke
   assert.ok(message.includes("KEPT"), "the store is kept")
   assert.ok(!/delete the file/i.test(message), "no deletion instruction without the flag")
   assert.ok(message.includes("catalog:mistral-vibe-work"), "the stored catalog keys are documented")
+  assert.ok(
+    message.includes("the account's card disappears from /connect"),
+    "the removal names the /connect card, not a provider",
+  )
+  assert.ok(!message.includes("the provider disappears"), "no provider-disappears wording - the one provider stays")
   const mainMessage = buildRemoveInstruction("Mistral Vibe", main, { deleteCredentials: false })
   assert.ok(mainMessage.includes(originalStorePath()), "the main account's original store path is named")
   assert.ok(mainMessage.includes("KEPT"), "the original store is kept too")
@@ -228,7 +263,11 @@ test("(10) validateRename: unknown old, invalid new, old==new; ok resolves case-
   assert.match(unknownOld.cause, /Work/, "the real cause lists the configured accounts")
   const invalidNew = validateRename("work", "auto", accounts)
   assert.equal(invalidNew.ok, false)
-  assert.match(invalidNew.cause, /mistral-vibe-auto/, "the new name's real validation cause surfaces")
+  assert.match(
+    invalidNew.cause,
+    /derives the reserved namespace "auto"/,
+    "the new name's real validation cause surfaces",
+  )
   const sameName = validateRename("Work", "WORK", accounts)
   assert.equal(sameName.ok, false)
   assert.match(sameName.cause, /same/i, "renaming to the same name (case-insensitively) is rejected")

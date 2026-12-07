@@ -35,7 +35,14 @@ export async function python() {
   const paths = config.vibePath
     ? [config.vibePath]
     : [
-        ...(process.env.PATH ?? "").split(delimiter).map((path) => join(path, "vibe")),
+        // The PATH scan must use the platform's launcher spelling: the
+        // Windows launcher is vibe.exe, so an extensionless candidate can
+        // never match it and every Windows user without the 'python' option
+        // failed discovery (the same ternary the sibling interpreter uses
+        // below).
+        ...(process.env.PATH ?? "")
+          .split(delimiter)
+          .map((path) => join(path, process.platform === "win32" ? "vibe.exe" : "vibe")),
         join(homedir(), ".local/bin/vibe"),
       ]
   for (const path of paths) {
@@ -175,6 +182,12 @@ function acquire(executable: string, standby: boolean, account?: Account): Worke
     clearTimeout(timer)
     warm.delete(key)
     child.ref()
+    // FLOW-SAFE REUSE (connect-startup hardening): pause the stdout BEFORE
+    // detaching the warm dropper, so the handover happens in paused mode -
+    // bytes that land in between buffer instead of being lost to a stream
+    // left flowing with no data listener - and run()'s data listener (the
+    // new reader) resumes the flow itself.
+    child.stdout.pause()
     child.stdout.removeAllListeners("data")
     if (standby) prewarm(executable, account)
     return child
@@ -246,91 +259,110 @@ export function vibeLoginHint(account: Account): string {
 
 export async function run(request: object, emit: (event: Event) => void, signal: AbortSignal, account?: Account) {
   signal.throwIfAborted()
-  const executable = await resolvePython()
-  signal.throwIfAborted()
-  const child = acquire(executable, (request as { type?: unknown }).type === "generate", account)
-  let buffer = ""
-  const decoder = new StringDecoder("utf8")
-  let terminal = false
-  let failure: Error | undefined
-  const stop = () => child.kill("SIGKILL")
-  const complete = new Promise<void>((resolve, reject) => {
-    child.on("error", (error) => {
-      // Keep the real cause (ENOENT, EACCES, the path) next to the hint.
-      failure = new Error(
-        `Cannot start the Mistral Vibe Python environment. Check the 'python' option in your opencode.json plugin options. (${
-          error instanceof Error ? error.message : String(error)
-        })`,
-      )
-    })
-    child.stdin.on("error", () => {}) // Process exit/abort is reported by close.
-    child.stdout.on("data", (data: Buffer) => {
-      buffer += decoder.write(data)
-      if (buffer.length > MAX_PROTOCOL_LINE_BYTES) {
-        failure = new Error("Mistral Vibe returned an oversized protocol message")
-        stop()
-        return
-      }
-      const lines = buffer.split("\n")
-      buffer = lines.pop()!
-      for (const line of lines) {
-        if (!line.trim() || failure) continue
-        try {
-          const event = Event.parse(JSON.parse(line))
-          if (terminal) throw new Error("Data after final Vibe response")
-          if (event.type === "error") {
-            // Structured HTTP failures cross as APICallError so OpenCode's
-            // own classifier sees the real status and response headers:
-            // a 429 with Mistral's Retry-After reaches OpenCode's retry
-            // schedule (which honors it), 401/402 classify as auth/quota.
-            // The request body never rides along (privacy). Failures
-            // without an HTTP status stay plain Errors.
-            // 429 observation: the account that served the call records its
-            // retry-after-aware cooldown (auto.ts) so auto selection can
-            // steer away - keyed exactly like the warm pool's accountKey.
-            if (event.status === 429) noteRateLimit(account?.id ?? "default", event.headers)
-            throw event.status === undefined
-              ? new Error(event.message)
-              : new APICallError({
-                  message: event.message,
-                  url: event.url ?? "https://api.mistral.ai",
-                  requestBodyValues: undefined,
-                  statusCode: event.status,
-                  responseHeaders: event.headers ?? {},
-                  isRetryable: true,
-                })
-          }
-          terminal = event.type === "catalog" || event.type === "result" || event.type === "budget"
-          emit(event)
-        } catch (error) {
-          // Schema errors may include response values; do not expose them.
-          // The failing field PATH names the real cause without any values.
-          // APICallError rejections pass through: wrapping them would hide
-          // the status/headers OpenCode's retry layer needs to honor.
-          const schemaIssues = (error as { issues?: { path: PropertyKey[] }[] }).issues
-          const detail =
-            error instanceof Error && Array.isArray(schemaIssues) && schemaIssues.length > 0
-              ? `schema error at ${schemaIssues[0].path.map(String).join(".")}`
-              : `(${error instanceof Error ? error.name : "unknown"})`
-          failure =
-            (error instanceof Error && error.name === "Error") || APICallError.isInstance(error)
-              ? error
-              : new Error(`Invalid response from the Mistral Vibe bridge (${detail})`)
-          stop()
-        }
-      }
-    })
-    child.once("close", (code) => {
-      signal.removeEventListener("abort", stop)
-      if (signal.aborted) return reject(signal.reason)
-      if (failure) return reject(failure)
-      if (code !== 0 || !terminal || buffer.trim())
-        return reject(new Error("Mistral Vibe stopped before completing its response"))
-      resolve()
-    })
+  // THE UNCONDITIONAL ABORT (connect-startup hardening): the whole run races
+  // the abort signal, so an abort that lands while no child exists - during
+  // the interpreter resolution, before the spawn - settles the run
+  // immediately with the signal's REAL reason. The old shape noticed an
+  // abort only after the resolution had settled (or via the child's close
+  // event, which never arrives without a child), so a stalled resolution
+  // hung the run with no rejection at all.
+  let onAbort = () => {}
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener("abort", onAbort, { once: true })
   })
-  signal.addEventListener("abort", stop, { once: true })
-  if (signal.aborted) stop()
-  child.stdin.end(JSON.stringify(request) + "\n")
-  return complete
+  try {
+    const executable = await Promise.race([resolvePython(), aborted])
+    signal.throwIfAborted()
+    const child = acquire(executable, (request as { type?: unknown }).type === "generate", account)
+    let buffer = ""
+    const decoder = new StringDecoder("utf8")
+    let terminal = false
+    let failure: Error | undefined
+    const stop = () => child.kill("SIGKILL")
+    const complete = new Promise<void>((resolve, reject) => {
+      child.on("error", (error) => {
+        // Keep the real cause (ENOENT, EACCES, the path) next to the hint.
+        failure = new Error(
+          `Cannot start the Mistral Vibe Python environment. Check the 'python' option in your opencode.json plugin options. (${
+            error instanceof Error ? error.message : String(error)
+          })`,
+        )
+      })
+      child.stdin.on("error", () => {}) // Process exit/abort is reported by close.
+      child.stdout.on("data", (data: Buffer) => {
+        buffer += decoder.write(data)
+        if (buffer.length > MAX_PROTOCOL_LINE_BYTES) {
+          failure = new Error("Mistral Vibe returned an oversized protocol message")
+          stop()
+          return
+        }
+        const lines = buffer.split("\n")
+        buffer = lines.pop()!
+        for (const line of lines) {
+          if (!line.trim() || failure) continue
+          try {
+            const event = Event.parse(JSON.parse(line))
+            if (terminal) throw new Error("Data after final Vibe response")
+            if (event.type === "error") {
+              // Structured HTTP failures cross as APICallError so OpenCode's
+              // own classifier sees the real status and response headers:
+              // a 429 with Mistral's Retry-After reaches OpenCode's retry
+              // schedule (which honors it), 401/402 classify as auth/quota.
+              // The request body never rides along (privacy). Failures
+              // without an HTTP status stay plain Errors.
+              // 429 observation: the account that served the call records its
+              // retry-after-aware cooldown (auto.ts) so auto selection can
+              // steer away - keyed exactly like the warm pool's accountKey.
+              if (event.status === 429) noteRateLimit(account?.id ?? "default", event.headers)
+              throw event.status === undefined
+                ? new Error(event.message)
+                : new APICallError({
+                    message: event.message,
+                    url: event.url ?? "https://api.mistral.ai",
+                    requestBodyValues: undefined,
+                    statusCode: event.status,
+                    responseHeaders: event.headers ?? {},
+                    isRetryable: true,
+                  })
+            }
+            terminal = event.type === "catalog" || event.type === "result" || event.type === "budget"
+            emit(event)
+          } catch (error) {
+            // Schema errors may include response values; do not expose them.
+            // The failing field PATH names the real cause without any values.
+            // APICallError rejections pass through: wrapping them would hide
+            // the status/headers OpenCode's retry layer needs to honor.
+            const schemaIssues = (error as { issues?: { path: PropertyKey[] }[] }).issues
+            const detail =
+              error instanceof Error && Array.isArray(schemaIssues) && schemaIssues.length > 0
+                ? `schema error at ${schemaIssues[0].path.map(String).join(".")}`
+                : `(${error instanceof Error ? error.name : "unknown"})`
+            failure =
+              (error instanceof Error && error.name === "Error") || APICallError.isInstance(error)
+                ? error
+                : new Error(`Invalid response from the Mistral Vibe bridge (${detail})`)
+            stop()
+          }
+        }
+      })
+      child.once("close", (code) => {
+        signal.removeEventListener("abort", stop)
+        if (signal.aborted) return reject(signal.reason)
+        if (failure) return reject(failure)
+        if (code !== 0 || !terminal || buffer.trim())
+          return reject(new Error("Mistral Vibe stopped before completing its response"))
+        resolve()
+      })
+    })
+    signal.addEventListener("abort", stop, { once: true })
+    if (signal.aborted) stop()
+    child.stdin.end(JSON.stringify(request) + "\n")
+    // The race makes the timeout (and any abort) unconditional; the child's
+    // own abort handling (stop above) still kills it on the abort path.
+    return await Promise.race([complete, aborted])
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+  }
 }

@@ -2,7 +2,14 @@ import { Model, Plugin, Provider } from "@opencode/plugin"
 import { Schema } from "effect"
 import { BUDGET_TTL_MS, createAutoRouter, resetAutoState } from "./auto.js"
 import { PACKAGE, VibeModel } from "./model.js"
-import { resolveConfig, validateNewAccountName, type Account } from "./config.js"
+import {
+  accountSlug,
+  namespacedModelId,
+  parseModelRef,
+  resolveConfig,
+  validateNewAccountName,
+  type Account,
+} from "./config.js"
 import {
   buildAddInstruction,
   buildRemoveInstruction,
@@ -100,9 +107,10 @@ export default Plugin.define({
     configureProcess({ config })
     configureRuntime({ config })
     const abort = new AbortController()
-    // Multi-account: every account is its own provider with its own catalog
-    // (scoped storage key), connection status and bridge executor. The
-    // runtime bootstrap and the update check stay package-level (shared).
+    // Multi-account: every account is its own model namespace inside the ONE
+    // provider, with its own catalog (scoped storage key), /connect card and
+    // bridge executor. The runtime bootstrap and the update check stay
+    // package-level (shared).
     const catalogs = new Map<string, Catalog>()
     for (const account of config.accounts) {
       const saved = Catalog.safeParse(await ctx.storage.get(`catalog:${account.id}`))
@@ -112,11 +120,19 @@ export default Plugin.define({
     // prices the bridge fetched when it was stored) before any provider
     // registration reads apiCost().
     for (const catalog of catalogs.values()) recordCatalogPrices(catalog)
-    // The per-model registration mapping, shared by the per-account providers
-    // and the derived auto union below.
-    const modelInfo = (providerId: Provider.ID, model: Catalog["models"][number]) => ({
-      ...Model.Info.default(providerId, Model.ID.make(model.id)),
-      name: model.name,
+    // The per-model registration mapping, shared by every account namespace
+    // inside the ONE provider. `registered.id` becomes BOTH the model id and
+    // the modelID opencode routes (Model.Info.default sets both); the label
+    // disambiguates the account, while cost, effort filtering and prices keep
+    // keying on the RAW catalog id - nothing below the registration ever sees
+    // a namespaced id.
+    const modelInfo = (
+      providerId: Provider.ID,
+      model: Catalog["models"][number],
+      registered: { id: string; label?: string },
+    ) => ({
+      ...Model.Info.default(providerId, Model.ID.make(registered.id)),
+      name: registered.label ?? model.name,
       enabled: model.hidden !== true,
       limit: { context: model.context, output: model.output },
       capabilities: { tools: true, input: model.images ? ["text", "image"] : ["text"], output: ["text"] },
@@ -128,33 +144,46 @@ export default Plugin.define({
       cost: apiCost(model.id),
     })
     await ctx.provider.transform((editor) => {
+      // ONE provider (the settled v2.0.0 design): accounts live inside it as
+      // model-id namespaces - the main account UNPREFIXED (byte-identical to
+      // the v1.x ids), each named account under `<slug>/<model>`, the derived
+      // auto route under `auto/<model>`. opencode splits a model reference at
+      // the FIRST slash (the provider boundary), so these are ordinary model
+      // ids of this one provider; the single hook below parses them back.
+      const id = Provider.ID.make("mistral-vibe")
+      const models: ReturnType<typeof modelInfo>[] = []
       for (const account of config.accounts) {
         const catalog = catalogs.get(account.id)
         if (!catalog) continue
-        const id = Provider.ID.make(account.id)
-        editor.add({
-          info: { ...Provider.Info.empty(id), name: account.name, package: `aisdk:${PACKAGE}` },
-          models: catalog.models.map((model) => modelInfo(id, model)),
-        })
+        for (const model of catalog.models) {
+          models.push(
+            modelInfo(id, model, {
+              id: namespacedModelId(account, model.id),
+              ...(account.namespace !== undefined && { label: `${model.name} (${account.name})` }),
+            }),
+          )
+        }
       }
-      if (!config.auto) return
-      // The derived auto provider: the deduped UNION of every account's
-      // catalog in config order, authenticated entries only - recomputed on
-      // every reload (no separate storage). It owns no credential; its hook
-      // routes each request through the account the auto router selects.
-      const autoId = Provider.ID.make(config.auto.id)
-      const unionModels: Catalog["models"] = []
-      const seen = new Set<string>()
-      for (const account of config.accounts) {
-        for (const model of catalogs.get(account.id)?.models ?? []) {
-          if (model.authenticated !== true || seen.has(model.id)) continue
-          seen.add(model.id)
-          unionModels.push(model)
+      if (config.auto) {
+        // The derived auto route: the deduped UNION of every account's
+        // catalog in config order, authenticated entries only - recomputed on
+        // every reload (no separate storage). It owns no credential; the hook
+        // routes each auto/ request through the account the auto router
+        // selects.
+        const seen = new Set<string>()
+        for (const account of config.accounts) {
+          for (const model of catalogs.get(account.id)?.models ?? []) {
+            if (model.authenticated !== true || seen.has(model.id)) continue
+            seen.add(model.id)
+            models.push(
+              modelInfo(id, model, { id: `${config.auto.namespace}/${model.id}`, label: `${model.name} (Auto)` }),
+            )
+          }
         }
       }
       editor.add({
-        info: { ...Provider.Info.empty(autoId), name: config.auto.name, package: `aisdk:${PACKAGE}` },
-        models: unionModels.map((model) => modelInfo(autoId, model)),
+        info: { ...Provider.Info.empty(id), name: "Mistral Vibe", package: `aisdk:${PACKAGE}` },
+        models,
       })
     })
     await ctx.integration.transform((editor) => {
@@ -172,22 +201,36 @@ export default Plugin.define({
         })
       }
     })
-    // One sdk hook per account, scoped to its provider: every model of that
-    // provider runs through ITS account's bridge executor (the second
-    // VibeModel argument - the same seam the tests use).
-    for (const account of config.accounts) {
-      await ctx.aisdk.hook(
-        "sdk",
-        (event) => {
-          if (event.package !== PACKAGE) return
-          event.sdk = {
-            languageModel: (model: string) =>
-              new VibeModel(model, (request, emit, signal) => run(request, emit, signal, account)),
-          }
-        },
-        { providerID: account.id },
-      )
-    }
+    // The derived auto route's router, built below when config.auto is set
+    // (2+ resolved accounts); the single hook reads it through this binding.
+    let autoRouter: ReturnType<typeof createAutoRouter> | undefined
+    // ONE sdk hook scoped to the single provider: the incoming model id
+    // parses into the account that serves it (the main account unprefixed, a
+    // named account under its namespace, the auto route under "auto/") and
+    // VibeModel gets the RAW catalog id with the executor bound to the
+    // routed account's bridge (the same seam the tests use). Nothing below
+    // this hook - bridge, model, prices, efforts - ever sees a namespaced
+    // id.
+    await ctx.aisdk.hook(
+      "sdk",
+      (event) => {
+        if (event.package !== PACKAGE) return
+        event.sdk = {
+          languageModel: (model: string) => {
+            const route = parseModelRef(model, config.accounts, config.auto)
+            if (route.kind === "auto")
+              // parseModelRef answers kind "auto" only when config.auto is
+              // set, and the router below is built under that same condition
+              // during this setup - the non-null assertion is that invariant.
+              return new VibeModel(route.rawId, (request, emit, signal) =>
+                autoRouter!.select(route.rawId).then((account) => run(request, emit, signal, account)),
+              )
+            return new VibeModel(route.rawId, (request, emit, signal) => run(request, emit, signal, route.account))
+          },
+        }
+      },
+      { providerID: "mistral-vibe" },
+    )
     const doRefresh = async (account: Account) => {
       const connection = await ctx.integration.connection.active(account.id)
       if (!connection) return
@@ -290,8 +333,8 @@ export default Plugin.define({
     // Refresh EVERY account's catalog - the path shared by the 30-minute tick
     // and the auto router's refresh-on-missing-model retry: allSettled,
     // non-blocking, every failure logged with its real cause, every success
-    // reloading the provider registration (so new models appear - in the
-    // per-account providers and the auto union alike - without a restart).
+    // reloading the provider registration (so new models appear - in every
+    // account namespace and the auto union alike - without a restart).
     const refreshAllCatalogs = async () => {
       const results = await Promise.allSettled(config.accounts.map((account) => refresh(account)))
       for (const result of results) {
@@ -302,13 +345,13 @@ export default Plugin.define({
           )
       }
     }
-    // The derived auto provider's single hook: its executor selects the
-    // serving account PER REQUEST through the auto router (budget-ranked,
-    // 429-aware) and runs the request on that account's own bridge
+    // The derived auto route's budget cadence and router: the single hook
+    // above routes each auto/ request through this router (budget-ranked,
+    // 429-aware), which runs it on the selected account's own bridge
     // environment - the account's prewarmed pool serves it unchanged.
     let budgetTimer: ReturnType<typeof setInterval> | undefined
     // The router's budget refresh, exposed to the on-demand refresh command;
-    // undefined without the auto provider (budgets are only fetched for its
+    // undefined without the auto route (budgets are only fetched for its
     // account ranking).
     let refreshBudgets: (() => Promise<void>) | undefined
     if (config.auto) {
@@ -338,7 +381,7 @@ export default Plugin.define({
                 : 0,
         }
       }
-      const autoRouter = createAutoRouter({
+      autoRouter = createAutoRouter({
         accounts: config.accounts,
         // The catalogs map is seeded for every configured account at setup,
         // so the lookup cannot miss.
@@ -347,25 +390,13 @@ export default Plugin.define({
         fetchBudget: fetchBudgetViaBridge,
         refreshCatalogs: refreshAllCatalogs,
       })
-      refreshBudgets = () => autoRouter.refreshBudgets()
-      await ctx.aisdk.hook(
-        "sdk",
-        (event) => {
-          if (event.package !== PACKAGE) return
-          event.sdk = {
-            languageModel: (model: string) =>
-              new VibeModel(model, (request, emit, signal) =>
-                autoRouter.select(model).then((account) => run(request, emit, signal, account)),
-              ),
-          }
-        },
-        { providerID: config.auto.id },
-      )
+      const router = autoRouter
+      refreshBudgets = () => router.refreshBudgets()
       // Budget cadence: one fetch at setup (fire-and-forget) and a refresh
       // every 5 minutes; failures are recorded with their real cause and
       // serving continues regardless.
-      void autoRouter.refreshBudgets()
-      budgetTimer = setInterval(() => void autoRouter.refreshBudgets(), BUDGET_TTL_MS)
+      void router.refreshBudgets()
+      budgetTimer = setInterval(() => void router.refreshBudgets(), BUDGET_TTL_MS)
       budgetTimer.unref()
     }
     const events = (async () => {
@@ -380,10 +411,17 @@ export default Plugin.define({
         // an AbortError must be distinguishable in the server log.
         console.error("Mistral Vibe refresh failed", error instanceof Error ? error.message : String(error))
     })
-    for (const account of config.accounts) await refresh(account)
+    // The startup refresh is FIRE-AND-FORGET (the connect-startup fix):
+    // setup() settles from the storage-backed catalogs within seconds -
+    // opencode exposes nothing until it does, so a stalled or slow bridge
+    // probe must never keep the plugin invisible. refresh() keeps the
+    // per-account serialization (refreshQueues) and its chain never
+    // rejects; every probe failure still lands on that account's
+    // connection status with its real cause when it completes.
+    for (const account of config.accounts) void refresh(account)
     // The 30-minute catalog tick: refreshes EVERY account's catalog
     // (fire-and-forget; probe requests cost nothing) so fresh models appear
-    // without a restart. Runs regardless of config.auto - every provider
+    // without a restart. Runs regardless of config.auto - every account
     // benefits. Registered through the injectable registrar so unit tests
     // trigger the tick manually.
     const catalogTimer = catalogTick(() => void refreshAllCatalogs(), CATALOG_REFRESH_MS)
@@ -423,7 +461,7 @@ export default Plugin.define({
         })),
     })
     // The visibility commands' catalog reader: the in-memory catalogs map
-    // first (exactly the state the providers were registered from), the
+    // first (exactly the state the provider registration was built from), the
     // storage copy as the fallback for an account the map does not hold.
     const readCatalogRaw = async (accountId: string): Promise<unknown> => {
       const inMemory = catalogs.get(accountId)
@@ -624,23 +662,24 @@ export default Plugin.define({
                 `Configured accounts: ${names.join(", ")}.`
             } else if (parsed.verb === "add") {
               // The D3 idempotent path lives in the builder: an already
-              // configured name (matched case-insensitively or by provider id,
+              // configured name (matched case-insensitively or by account id,
               // the command's own pattern) steers the no-edit login pointer.
               const existing = config.accounts.find(
                 (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
               )
               if (existing !== undefined) {
-                message = buildAddInstruction(existing, names)
+                message = buildAddInstruction(existing, config.accounts)
               } else {
                 const validated = validateNewAccountName(parsed.name, config.accounts)
                 if (validated.ok) {
-                  message = buildAddInstruction(validated.draft, names)
+                  message = buildAddInstruction(validated.draft, config.accounts)
                   // The ad-hoc account derived from the name: onboardLogin
                   // needs no config entry (the store path derives from the
                   // name), so the guided sign-in launches NOW and the account
                   // appears in /connect already logged in once the config
-                  // reloads. A command-created account is never the main one.
-                  confirmLogin({ ...validated.draft, main: false }, steer)
+                  // reloads. A command-created account is never the main one,
+                  // so its namespace is its slug.
+                  confirmLogin({ ...validated.draft, main: false, namespace: accountSlug(validated.draft.name) }, steer)
                 } else {
                   message = `The account cannot be added: ${validated.cause}`
                 }
@@ -657,16 +696,15 @@ export default Plugin.define({
                     })
             } else if (parsed.verb === "login") {
               // The former standalone login command, as a verb: the same
-              // case-insensitive lookup by name or provider id, the same
+              // case-insensitive lookup by name or account id, the same
               // main/named steers, the same guided sign-in launch below.
               const account = config.accounts.find(
                 (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
               )
               if (account === undefined) {
                 message =
-                  `Account "${parsed.name}" is not configured. Creating it means: the agent adds the one-line ` +
-                  "`accounts` entry to your opencode config (you approve the edit under OpenCode's permission gate), " +
-                  "and the guided browser sign-in follows. " +
+                  `Account "${parsed.name}" is not configured. Creating it means: the agent sets the \`accounts\` array of the opencode-mistral-vibe plugin options in your opencode config ` +
+                  "(you approve the edit under OpenCode's permission gate), and the guided browser sign-in follows. " +
                   `Accept by running: /opencode-mistral-vibe:accounts add ${parsed.name} - it performs both. ` +
                   "Reject by doing nothing - nothing has been changed."
               } else {

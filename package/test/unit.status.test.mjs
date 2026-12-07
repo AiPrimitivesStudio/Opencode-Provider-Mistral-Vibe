@@ -28,9 +28,9 @@ const HEADER_REFRESH =
 const HEADER_MODELS =
   "opencode-mistral-vibe models: the per-account lists below come from the plugin's in-memory catalogs."
 const FOOTER_STATUS =
-  "The derived auto provider (mistral-vibe-auto, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
+  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
 const FOOTER_MODELS =
-  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the derived auto provider's union (mistral-vibe-auto, 2+ accounts) spans exactly these per-account lists, authenticated entries only."
+  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const NO_PRICE = "no price entry yet (a blank cost in OpenCode means the same - never free usage)"
 
 // A valid stored-catalog shape (what ctx.storage.get("catalog:<id>") returns).
@@ -79,7 +79,7 @@ const deps = (overrides = {}) => ({
   connection: async () => ({ id: "cred_test" }),
   autoState: () =>
     autoWith({ budget: { remaining: 12.5, fetchedAt: NOW - 60_000, resetAt: NOW + 3_900_000, currency: "EUR" } }),
-  auto: () => ({ id: "mistral-vibe-auto", name: "Mistral Vibe Auto" }),
+  auto: () => ({ namespace: "auto" }),
   python: async () => "C:/runtime/Scripts/python.exe",
   managed: () => "C:/managed/3.1.3/Scripts/python.exe",
   prices: () => SEAM_PRICES,
@@ -311,7 +311,7 @@ test("the refresh summary: the post-refresh state, a failed budget with its real
   )
   assert.ok(
     skipped.includes(
-      "Budget refresh: skipped - no auto provider is configured (2+ accounts derive it; budgets are only fetched for its account ranking).",
+      "Budget refresh: skipped - no auto route is configured (2+ accounts derive it; budgets are only fetched for its account ranking).",
     ),
     "the skip note states its reason",
   )
@@ -459,7 +459,7 @@ test("_setStatusDeps(undefined) restores the production defaults; an explicit de
     catalog: async () => catalogRaw("cache", THREE),
     connection: async () => ({ id: "cred_seam" }),
     autoState: () => autoWith({ budget: { remaining: 9, fetchedAt: NOW, currency: "EUR" } }),
-    auto: () => ({ id: "mistral-vibe-auto", name: "Mistral Vibe Auto" }),
+    auto: () => ({ namespace: "auto" }),
     python: async () => "C:/seam/python.exe",
     managed: () => undefined,
     prices: () => ({ "seam-model": { input: 1, output: 2, cache: { read: 0.1, write: 0 } } }),

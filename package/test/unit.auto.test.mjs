@@ -161,7 +161,7 @@ test("viable means cooldownUntil <= now (lazy expiry, no timers)", () => {
   assert.equal(cooling.id, "a")
 })
 
-test("selectAccount throws the no-model error naming the model, the provider and every configured account", () => {
+test("selectAccount throws the no-model error naming the model, the auto route and every configured account", () => {
   assert.throws(
     () =>
       selectAccount(
@@ -174,7 +174,7 @@ test("selectAccount throws the no-model error naming the model, the provider and
       ),
     (error) =>
       error.message ===
-      'No configured Mistral Vibe account offers model "kimi-k2" (mistral-vibe-auto). Configured accounts: mistral-vibe, mistral-vibe-work.',
+      'No configured Mistral Vibe account offers model "kimi-k2" for the auto route (mistral-vibe/auto/kimi-k2). Configured accounts: mistral-vibe, mistral-vibe-work.',
   )
 })
 
@@ -490,7 +490,7 @@ test("the missing-model retry surfaces the original unmasked error when the mode
     router.select("kimi-k2"),
     (error) =>
       error.message ===
-      'No configured Mistral Vibe account offers model "kimi-k2" (mistral-vibe-auto). Configured accounts: mistral-vibe, mistral-vibe-work.',
+      'No configured Mistral Vibe account offers model "kimi-k2" for the auto route (mistral-vibe/auto/kimi-k2). Configured accounts: mistral-vibe, mistral-vibe-work.',
   )
   assert.equal(refreshed, 1, "exactly one refresh before the error surfaces")
 })
