@@ -13,6 +13,7 @@ process.env.FAKE_BRIDGE_WARM_PID_FILE = join(tmpdir(), `fake-bridge-warm-${proce
 
 const { vibePython } = await import("./helpers.mjs")
 const { resolveConfig } = await import("../src/config.ts")
+const { autoState, resetAutoState } = await import("../src/auto.ts")
 
 const { run, python, configure, shutdown, environment } = await import("../src/process.ts")
 configure({
@@ -106,6 +107,45 @@ test("run() rejects a rate-limited call with the forwarded headers on the APICal
       error.isRetryable === true &&
       error.requestBodyValues === undefined,
   )
+})
+
+test("a 429 error event puts only the serving account into cooldown", async () => {
+  resetAutoState()
+  const accountA = { name: "A", id: "mistral-vibe-a", main: false, credentials: join(tmpdir(), "a.json") }
+  const before = Date.now()
+  await assert.rejects(
+    run(generate("bridge-error-headers"), collect().emit, new AbortController().signal, accountA),
+    (error) => APICallError.isInstance(error) && error.statusCode === 429,
+  )
+  const a = autoState("mistral-vibe-a")
+  assert.ok(a.cooldownUntil > before, "account A must carry a cooldown after its 429")
+  // retry-after-ms 5000, honored through the forwarded headers and clamped to
+  // at most 15 minutes by noteRateLimit.
+  assert.ok(a.cooldownUntil <= before + 15_000)
+  assert.equal(a.rateLimitCount, 1, "the 429 enters A's rolling window")
+  assert.equal(autoState("mistral-vibe-b").cooldownUntil, 0, "account B must stay cooldown-free")
+})
+
+test("a 429 without an account records the default account's cooldown", async () => {
+  resetAutoState()
+  const before = Date.now()
+  await assert.rejects(
+    run(generate("bridge-error-headers"), collect().emit, new AbortController().signal),
+    (error) => APICallError.isInstance(error) && error.statusCode === 429,
+  )
+  assert.ok(autoState("default").cooldownUntil > before, "the keyless 429 lands on the default account")
+})
+
+test("run() resolves a budget request with the terminal budget event", async () => {
+  const { events, emit } = collect()
+  await run({ type: "budget" }, emit, new AbortController().signal)
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ["budget"],
+  )
+  assert.equal(events[0].usage_percentage, 42.5)
+  assert.equal(events[0].initial_budget, 10)
+  assert.equal(events[0].currency, "USD")
 })
 
 test("run() rejects an error event without status as a plain Error", async () => {

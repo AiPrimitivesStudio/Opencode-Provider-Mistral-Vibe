@@ -6,11 +6,7 @@ import { homedir, tmpdir } from "node:os"
 import { environment } from "../src/process.ts"
 import { runBridge } from "./helpers.mjs"
 
-// NOT part of any default suite: the optional e2e-accounts workflow runs it
-// ONLY after a suite failed (if: failure()), to surface the REAL cause of a
-// remote-catalog/auth failure from the runner itself. The probe costs
-// nothing; the one-token generate spends ~$0.002, and only when the chain
-// is healthy enough to complete at all.
+// NOT part of any default suite: a MANUAL diagnostic - run it (node --import ./test/loader.mjs --experimental-transform-types --test test/bridge.diagnose.test.mjs) when the local bridge suites (bridge.accounts, e2e.isolated) fail, to surface the real remote-chain cause.
 //
 // Never-mask by construction: the bridge's error event carries the actual
 // HTTP status / OIDC diagnosis (redacted - no credential material), and it

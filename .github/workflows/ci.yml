@@ -98,6 +98,11 @@ jobs:
         shell: pwsh
         run: |
           $python = (Get-Command python).Source
+          # The keyring-backed credential store: the in-process bridge tests
+          # import vibe_file_keyring.py, which imports the keyring package.
+          # The runner's setup-python does not ship it (the real vibe runtime
+          # python does), so the test interpreter gets it explicitly.
+          python -m pip install --quiet --disable-pip-version-check keyring
           "OPENCODE_VIBE_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install dependencies
@@ -128,6 +133,132 @@ jobs:
         working-directory: package
         run: npm run test:unit
 
-      - name: Coverage gate (>= 85% lines AND branches)
+      - name: Coverage gate (>= 95% lines AND >= 90% branches)
         working-directory: package
         run: npm run coverage:unit
+
+  # Restored install-route validations (previously the optional e2e
+  # workflow's validate-installs steps, deleted with that workflow): 2 routes
+  # x 2 OSes = 4 isolated installs per run. Each leg runs the npm-pack route
+  # FIRST, then the github route, and each install is hermetic relative to
+  # the other: separate scratch roots ($RUNNER_TEMP/npm-pack-route vs
+  # $RUNNER_TEMP/plugin-install-route) and separate npm caches, no secrets,
+  # no credentials. The npm-pack route proves the tarball ships what users
+  # install; the github route proves the documented quick-start command
+  # works from the PR's own branch ref (head_ref for pull requests, ref_name
+  # for pushes), with the four XDG vars additionally keeping it away from
+  # any real config.
+  install-routes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    # windows-latest defaults to pwsh, where mkdir -p / the find pipeline /
+    # the for-loop assertions do not exist; force bash (Git for Windows ships
+    # it on the runner) so every step body is portable POSIX.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The opencode CLI for the github-route validation below.
+      - name: Install the opencode CLI
+        run: npm install --global --no-audit --no-fund @opencode/cli
+
+      # CI-ONLY: bare npm CANNOT install this repo from github (npm drops the
+      # ::path: subdir during resolution), but it CAN install the packed
+      # tarball - this step proves the ARTIFACT npm would publish installs.
+      # Everything stays in $RUNNER_TEMP scratch with an isolated npm cache -
+      # hermetic, no real config touched. This step and the github-route step
+      # below are CI-only validations: they must never be run on a dev machine
+      # against a real opencode config (the local equivalent is the isolated
+      # XDG recipe; see the private monorepo AGENTS.md rule).
+      - name: Validate the npm pack route (the tarball installs)
+        run: |
+          cd "$GITHUB_WORKSPACE/package"
+          npm pack --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/packed-name.txt"
+          INSTALL_TEST="$RUNNER_TEMP/npm-pack-route"
+          mkdir -p "$INSTALL_TEST/node_modules"
+          export npm_config_cache="$RUNNER_TEMP/npm-cache"
+          npm install --prefix "$INSTALL_TEST" --no-audit --no-fund "$RUNNER_TEMP/$(cat "$RUNNER_TEMP/packed-name.txt")"
+          installed_json="$INSTALL_TEST/node_modules/@aiprimitivesstudio/opencode-mistral-vibe/package.json"
+          if [ ! -f "$installed_json" ]; then
+            echo "the installed package.json was not found under the npm-pack prefix: $installed_json" >&2
+            exit 1
+          fi
+          # argv, not a quoted literal: on Windows $GITHUB_WORKSPACE carries
+          # backslashes, and a JS string literal eats them as escapes.
+          expected="$(node -p "require(process.argv[1]).version" "$GITHUB_WORKSPACE/package/package.json")"
+          installed="$(node -p "require(process.argv[1]).version" "$installed_json")"
+          if [ "$installed" != "$expected" ]; then
+            echo "installed version $installed does not match the checkout version $expected" >&2
+            exit 1
+          fi
+          for f in src/index.ts src/bridge.py src/vibe_file_keyring.py; do
+            if [ ! -f "$INSTALL_TEST/node_modules/@aiprimitivesstudio/opencode-mistral-vibe/$f" ]; then
+              echo "the installed package is missing $f" >&2
+              exit 1
+            fi
+          done
+          echo "npm pack route OK: $(cat "$RUNNER_TEMP/packed-name.txt") (installed version: $installed)"
+
+      # Design facts baked in: the spec MUST carry ::path:package - the repo
+      # root has no package.json, so a bare github:owner/repo#ref fails by
+      # design; bare `npm install` cannot install this repo (npm drops the
+      # ::path: subdir during resolution), so the validation goes through
+      # `opencode plugin add` itself - that IS the surface users hit; the
+      # four XDG vars (CONFIG/DATA/CACHE/STATE) point at scratch dirs so the
+      # step is hermetic and writes nothing to the runner's real config (HOME
+      # is already ephemeral on runners, but the isolation makes the step
+      # deterministic and mirrors the local-test recipe); no secrets involved
+      # - this repo and ref are public.
+      - name: Validate the github install route (the documented quick-start command)
+        run: |
+          # CI-appropriate refs: for pull requests the PR's head branch
+          # (exists on origin); for pushes the branch name. The refs/heads/
+          # strip below stays as a harmless no-op for bare names.
+          REF="${{ github.head_ref || github.ref_name }}"
+          REF="${REF#refs/heads/}"
+          INSTALL_TEST="$RUNNER_TEMP/plugin-install-route"
+          mkdir -p "$INSTALL_TEST/xdg-config" "$INSTALL_TEST/xdg-data" "$INSTALL_TEST/xdg-cache" "$INSTALL_TEST/xdg-state" "$INSTALL_TEST/workspace"
+          export XDG_CONFIG_HOME="$INSTALL_TEST/xdg-config"
+          export XDG_DATA_HOME="$INSTALL_TEST/xdg-data"
+          export XDG_CACHE_HOME="$INSTALL_TEST/xdg-cache"
+          export XDG_STATE_HOME="$INSTALL_TEST/xdg-state"
+          # The plugin add's internal npm run gets ITS OWN npm cache: it must
+          # not share any cache or state with the npm-pack step's install
+          # above (on Windows npm defaults to %LocalAppData%\npm-cache).
+          export npm_config_cache="$INSTALL_TEST/npm-cache"
+          cd "$INSTALL_TEST/workspace"
+          spec="github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#${REF}::path:package"
+          opencode plugin add "$spec"
+
+          config="$XDG_CONFIG_HOME/opencode/opencode.json"
+          if [ ! -f "$config" ]; then
+            echo "the isolated opencode config was never written: $config" >&2
+            exit 1
+          fi
+          if ! grep -qF "$spec" "$config"; then
+            echo "the isolated config does not contain the plugin spec: $spec" >&2
+            exit 1
+          fi
+
+          expected="$(cd "$GITHUB_WORKSPACE" && node -p "require('./package/package.json').version")"
+          installed_json="$(find "$XDG_DATA_HOME" "$XDG_CACHE_HOME" -type f -path '*@aiprimitivesstudio/opencode-mistral-vibe/package.json' 2>/dev/null | head -n 1)"
+          if [ -z "$installed_json" ]; then
+            echo "the installed plugin's package.json was not found under the isolated XDG data/cache area" >&2
+            exit 1
+          fi
+          installed="$(node -p "require(process.argv[1]).version" "$installed_json")"
+          if [ "$installed" != "$expected" ]; then
+            echo "installed version $installed does not match the dispatched ref's version $expected (stale-ref or cached-install drift)" >&2
+            exit 1
+          fi
+          echo "install route OK: $spec (ref: $REF, installed version: $installed)"

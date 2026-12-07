@@ -134,3 +134,66 @@ test("resolveConfig() rejects an empty accounts list loudly", () => {
 test("resolveConfig() rejects blank account names", () => {
   assert.throws(() => resolveConfig({ accounts: [{ name: "  " }] }))
 })
+
+// --- the derived mistral-vibe-auto provider (plan-auto-provider.md T2) ---
+
+test("AUTO_PROVIDER_ID is the reserved derived provider id", async () => {
+  const { AUTO_PROVIDER_ID } = await import("../src/config.ts")
+  assert.equal(AUTO_PROVIDER_ID, "mistral-vibe-auto")
+})
+
+test("the auto provider is absent with 0 accounts (the default single account)", () => {
+  const config = resolveConfig({})
+  assert.equal(config.accounts.length, 1)
+  assert.equal(config.auto, undefined)
+})
+
+test("the auto provider is absent with exactly 1 account", () => {
+  const config = resolveConfig({ accounts: [{ name: "Work" }] })
+  assert.equal(config.accounts.length, 1)
+  assert.equal(config.auto, undefined)
+})
+
+test("the auto provider appears with 2 accounts, named Mistral Vibe Auto", () => {
+  const config = resolveConfig({ accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }] })
+  assert.deepEqual(config.auto, { id: "mistral-vibe-auto", name: "Mistral Vibe Auto" })
+  assert.equal(Object.isFrozen(config.auto), true)
+})
+
+test("the auto provider stays present with 3 accounts", () => {
+  const config = resolveConfig({
+    accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }, { name: "Personal" }],
+  })
+  assert.deepEqual(config.auto, { id: "mistral-vibe-auto", name: "Mistral Vibe Auto" })
+})
+
+test("an account named Auto is rejected: its slug derives the reserved auto id", () => {
+  assert.throws(
+    () => resolveConfig({ accounts: [{ name: "Mistral Vibe", main: true }, { name: "Auto" }] }),
+    (error) => /mistral-vibe-auto/.test(error.message) && /reserved/.test(error.message),
+  )
+  assert.throws(
+    () => resolveConfig({ accounts: [{ name: "Auto" }] }),
+    (error) => /mistral-vibe-auto/.test(error.message),
+  )
+})
+
+test("an account literally named mistral-vibe-auto is rejected too", () => {
+  assert.throws(
+    () => resolveConfig({ accounts: [{ name: "Mistral Vibe", main: true }, { name: "mistral-vibe-auto" }] }),
+    (error) => /mistral-vibe-auto/.test(error.message),
+  )
+})
+
+test("the resolved config stays frozen with the auto provider present", () => {
+  const config = resolveConfig({ accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }] })
+  assert.equal(Object.isFrozen(config), true)
+  assert.throws(() => {
+    "use strict"
+    config.auto = undefined
+  })
+  assert.throws(() => {
+    "use strict"
+    config.accounts.push({ name: "sneaky" })
+  })
+})

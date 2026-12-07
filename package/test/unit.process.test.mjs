@@ -99,7 +99,6 @@ test("python() resolves to an executable", async () => {
 
 const binDir = process.platform === "win32" ? "Scripts" : "bin"
 const exeName = process.platform === "win32" ? "python.exe" : "python"
-const vibeName = process.platform === "win32" ? "vibe.exe" : "vibe"
 
 test("resolvePython() honors the python option without discovery", async () => {
   configure({ config: resolveConfig({ python: "X:/override/python.exe" }) })
@@ -120,7 +119,12 @@ test("resolvePython() uses the plugin-managed runtime when it exists", async () 
   configureRuntime({ base: root })
   try {
     assert.equal(await resolvePython(), join(dir, binDir, exeName))
-    assert.equal(vibeLoginHint(), `"${join(dir, binDir, vibeName)}" --setup`)
+    // The hint is the plugin's accounts login command: it never names the
+    // vibe binary, even when the managed runtime exists (the D3 hint contract).
+    const [defaultAccount] = resolveConfig({}).accounts
+    assert.equal(vibeLoginHint(defaultAccount), "/opencode-mistral-vibe:accounts login Mistral Vibe")
+    const [namedAccount] = resolveConfig({ accounts: [{ name: "Work" }] }).accounts
+    assert.equal(vibeLoginHint(namedAccount), "/opencode-mistral-vibe:accounts login Work")
   } finally {
     baseline()
     rmSync(root, { recursive: true, force: true })

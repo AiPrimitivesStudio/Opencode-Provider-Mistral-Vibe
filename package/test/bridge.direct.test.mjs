@@ -49,6 +49,39 @@ test("bridge probe returns the remote authenticated catalog", async () => {
   )
 })
 
+test("bridge probe carries live prices that match the public price list right now", async () => {
+  // The anti-staleness guard: the plugin ships NO static price table, and this
+  // test fails loudly if the bridge stops attaching live prices (or attaches
+  // ones that disagree with the public list the bridge just fetched).
+  const { events } = await runBridge({ type: "probe" }, { env: bridgeEnv() })
+  const catalog = events.find((event) => event.type === "catalog")
+  assert.ok(catalog, "probe must emit a catalog event")
+  assert.ok(
+    catalog.prices_source === "remote" || catalog.prices_source === "cache",
+    `prices must come from the live fetch or the last-good cache, got: ${catalog.prices_source}`,
+  )
+  const response = await fetch("https://models.dev/api.json")
+  assert.ok(response.ok, `the public price list must be fetchable, got ${response.status}`)
+  const dev = (await response.json()).mistral.models
+  const costOf = (id) => dev[id]?.cost
+  // Served ids that the price list keys directly.
+  const direct = catalog.models.filter((model) => costOf(model.id))
+  assert.ok(direct.length >= 4, `expected several directly-keyed priced models, got ${direct.length}`)
+  for (const model of direct) {
+    assert.ok(model.price, `${model.id} must carry a live price`)
+    assert.equal(model.price.input, costOf(model.id).input, `${model.id} input price must match the live list`)
+    assert.equal(model.price.output, costOf(model.id).output, `${model.id} output price must match the live list`)
+  }
+  // Alias-keyed served models (mistral-large-4-0 is priced as mistral-large-4).
+  const large = catalog.models.find((model) => model.id === "mistral-large-4-0")
+  assert.ok(large?.price, "mistral-large-4-0 must carry a price matched through its catalog alias")
+  assert.equal(large.price.input, costOf("mistral-large-4").input)
+  // The model that used to ship with a blank cost must now be priced live.
+  const deepseek = catalog.models.find((model) => model.id === "deepseek-v4-1-flash-1017")
+  assert.ok(deepseek?.price, "deepseek-v4-1-flash-1017 must carry its live price")
+  assert.equal(deepseek.price.input, costOf("deepseek-v4-1-flash-1017").input)
+})
+
 test("bridge generate completes a chat against the Vibe plan", async () => {
   const { events } = await runBridge(
     {

@@ -6,6 +6,7 @@ leave this process. This adapter targets mistral-vibe 3.1.x's Python interfaces.
 
 import asyncio
 import json
+import math
 import os
 import pathlib
 import re
@@ -88,16 +89,6 @@ def bridge_error_message(error):
     return event
 
 
-def login_command():
-    """The vibe executable shipped with the interpreter in use, when present.
-
-    Naming it keeps the login on the runtime actually serving requests (the
-    plugin-managed one when bootstrapped), not whatever is first on PATH.
-    """
-    candidate = os.path.join(os.path.dirname(sys.executable), "vibe.exe" if os.name == "nt" else "vibe")
-    return candidate if os.access(candidate, os.X_OK) else "vibe"
-
-
 def no_credential_message():
     """Explain exactly which credential sources were checked and came up empty."""
     api_key = "set" if os.environ.get("MISTRAL_API_KEY") else "not set"
@@ -112,8 +103,8 @@ def no_credential_message():
         f"No Mistral credential available. Checked - MISTRAL_API_KEY env: {api_key}; "
         f"VIBE_CLI_OIDC_ENABLED: {oidc}; Python keyring backend: {backend} "
         f"(stored Vibe login: not found).{store_note} "
-        f"Run '{login_command()}' --setup to sign in to the Vibe plan, then retry; if the login "
-        "exists, the server's keyring backend may not be able to read it."
+        "Run /opencode-mistral-vibe:accounts login <account> in OpenCode to sign in to the Vibe plan, then retry; "
+        "a bare `vibe --setup` cannot store the login this plugin reads (see docs/reference.md#manual-login)."
     )
 
 
@@ -139,6 +130,172 @@ def extract_oidc_token(extra_headers):
     if not isinstance(value, str) or not value.startswith("Bearer "):
         raise ValueError("OIDC headers from the Vibe runtime are missing the 'Authorization: Bearer <token>' entry")
     return value[len("Bearer ") :]
+
+
+# The budget read is one small first-party GET; the same 10 s bound the TS
+# side applies to budget fetches keeps a hung platform from stalling it.
+BUDGET_TIMEOUT_S = 10
+BUDGET_PATH = "billing/budget"
+
+# Live model prices. The Vibe model-catalog endpoint carries no pricing and no
+# first-party pricing route answers under the OIDC credential, so the bridge
+# polls the machine-readable public price list (models.dev, which mirrors
+# mistral.ai/pricing) on every catalog probe - never a shipped static table
+# that can drift. The last good payload is cached on disk next to Vibe's own
+# catalog cache. Fail-open by design: any fetch/parse error falls back to the
+# cache, then to no prices, and a model without a price simply ships without
+# one (the plugin renders an honest "no price entry" line - never an invented
+# number). The request carries no credential.
+PRICES_URL = "https://models.dev/api.json"
+PRICES_TIMEOUT_S = 5
+PRICES_CACHE_FILE = "opencode-mistral-vibe-prices.json"
+
+
+def price_cache_path():
+    from vibe.core.paths import MODEL_CATALOG_CACHE_FILE
+
+    return os.path.join(os.path.dirname(MODEL_CATALOG_CACHE_FILE.path), PRICES_CACHE_FILE)
+
+
+def extract_mistral_prices(payload):
+    """Validate a models.dev payload into {model key: price fragment}.
+
+    Pure so it is testable in isolation. Only finite, non-negative numbers
+    survive; a malformed entry drops that model only - never an invented price.
+    """
+    prices = {}
+    try:
+        models = payload.get("mistral", {}).get("models", {})
+    except AttributeError:
+        return prices
+    if not isinstance(models, dict):
+        return prices
+    for model_id, info in models.items():
+        if not isinstance(model_id, str) or not isinstance(info, dict):
+            continue
+        cost = info.get("cost")
+        if not isinstance(cost, dict):
+            continue
+        entry = {}
+        for key in ("input", "output"):
+            value = cost.get(key)
+            if _finite_number(value) and value >= 0:
+                entry[key] = value
+            else:
+                entry = None
+                break
+        if entry is None:
+            continue
+        for key in ("cache_read", "cache_write"):
+            value = cost.get(key)
+            if _finite_number(value) and value >= 0:
+                entry[key] = value
+        prices[model_id] = entry
+    return prices
+
+
+# The Vibe plan's free tier is named, not priced: the public price list does
+# not list "-vibe-free" models, but their catalog entry aliases the paid
+# sibling (zai-glm-5-3-flash-vibe-free aliases zai-glm-5-3-flash), so alias
+# matching would attach the PAID price to the free model. The name wins: such
+# models ship without a price and the TS side applies the explicit zero.
+FREE_MODEL_SUFFIX = "-vibe-free"
+
+
+def match_model_price(model_id, catalog, prices):
+    """The live price for one served model, matched by id or any catalog alias.
+
+    The served catalog keys models by alias while the price list keys by the
+    publisher's canonical id (served `mistral-large-4-0` is priced as
+    `mistral-large-4`), so every alias of the model's catalog entry is tried.
+    None when no live price is known - the caller then omits the field.
+    """
+    if not prices or model_id.endswith(FREE_MODEL_SUFFIX):
+        return None
+    keys = [model_id]
+    if catalog is not None:
+        for entry in catalog.models:
+            if entry.id == model_id or model_id in entry.aliases:
+                keys.append(entry.id)
+                keys.extend(entry.aliases)
+    for key in keys:
+        price = prices.get(key)
+        if price is not None:
+            return price
+    return None
+
+
+def load_cached_prices():
+    """The last good price list from disk, or {} - any failure reads as absent."""
+    try:
+        with open(price_cache_path()) as handle:
+            return extract_mistral_prices(json.load(handle))
+    except (OSError, ValueError):
+        return {}
+
+
+def store_cached_prices(prices):
+    """Atomically persist the normalized price list; failures are non-fatal."""
+    try:
+        path = price_cache_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as handle:
+            json.dump({"mistral": {"models": {key: {"cost": value} for key, value in prices.items()}}}, handle)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+async def resolve_prices():
+    """(prices, source) for a catalog probe: live fetch, else disk cache, else empty."""
+    try:
+        import httpx2
+        from vibe.utils.http import VibeAsyncHTTPClient, build_ssl_context
+
+        client = VibeAsyncHTTPClient(timeout=httpx2.Timeout(PRICES_TIMEOUT_S), verify=build_ssl_context())
+        try:
+            response = await bounded(client.get(PRICES_URL), PRICES_TIMEOUT_S)
+            response.raise_for_status()
+            prices = extract_mistral_prices(response.json())
+        finally:
+            await client.aclose()
+    except Exception:  # noqa: BLE001 - fail-open: the disk cache, then no prices
+        prices = {}
+    if prices:
+        store_cached_prices(prices)
+        return prices, "remote"
+    cached = load_cached_prices()
+    return (cached, "cache") if cached else ({}, "none")
+
+
+def _finite_number(value):
+    """True for a plain int/float that is finite (bools never count)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def budget_event(payload):
+    """Validate one billing/budget payload into the bridge's budget event.
+
+    Pure so the parser is testable in isolation. vibe_budget is read first and
+    api_budget is the fallback (the same reading mistral-usage uses); the two
+    budget figures must both be present and finite - a malformed response
+    raises ValueError with the real cause instead of inventing a figure.
+    currency and reset_at pass through verbatim when they are plain strings or
+    numbers; anything else the API might add stays out of the event.
+    """
+    detail = payload.get("vibe_budget") or payload.get("api_budget") or {}
+    usage = detail.get("usage_percentage")
+    initial = detail.get("initial_budget")
+    if not _finite_number(usage) or not _finite_number(initial):
+        raise ValueError("Budget response must include finite usage_percentage and initial_budget")
+    event = {"type": "budget", "usage_percentage": usage, "initial_budget": initial}
+    if isinstance(detail.get("currency"), str):
+        event["currency"] = detail["currency"]
+    reset_at = detail.get("reset_at")
+    if isinstance(reset_at, (str, int, float)) and not isinstance(reset_at, bool):
+        event["reset_at"] = reset_at
+    return event
 
 
 async def main():
@@ -186,6 +343,35 @@ async def main():
     # belong to OpenCode. No Vibe session or agent manager is constructed.
     orchestrator = await build_default_orchestrator()
     config = orchestrator.config
+    if request["type"] == "budget":
+        # A budget request needs no catalog: it reads the account's own plan
+        # budget from the platform, under the same credential the completion
+        # would carry, and returns before any catalog work happens.
+        try:
+            from vibe.core.platform_auth import MistralPlatformHTTPClient
+            from vibe.core.platform_auth._mistral import mistral_credentials
+        except ImportError as error:
+            emit(
+                {
+                    "type": "error",
+                    "message": f"The installed mistral-vibe runtime lacks the platform billing API "
+                    f"({type(error).__name__}: {error}). Reinstall the pinned runtime: "
+                    f"uv tool install --force mistral-vibe=={release}.",
+                }
+            )
+            return
+        mistral = mistral_credentials(config, None)
+        if mistral is None:
+            emit({"type": "error", "message": no_credential_message()})
+            return
+        api_base = mistral.provider.api_base.rstrip("/")
+        async with MistralPlatformHTTPClient(
+            base_url=api_base, credentials=mistral.credentials, timeout=BUDGET_TIMEOUT_S
+        ) as client:
+            response = await oidc_with_diagnosis(bounded(client.get(BUDGET_PATH), BUDGET_TIMEOUT_S), api_base)
+            response.raise_for_status()
+        emit(budget_event(response.json()))
+        return
     from vibe.core import model_catalog
     from vibe.core.config.layers.model_catalog import apply_model_catalog
 
@@ -281,11 +467,17 @@ async def main():
         )
     )
     if request["type"] == "probe":
+        # Live prices ride the catalog probe: fetched fresh every time (the
+        # 30-minute catalog tick and startup both probe), with the disk cache
+        # as last-good. A model with no known price ships without a `price`
+        # field - the plugin renders that honestly instead of inventing one.
+        prices, prices_source = await resolve_prices()
         emit(
             {
                 "type": "catalog",
                 "version": release,
                 "source": source,
+                "prices_source": prices_source,
                 "models": [
                     {
                         "id": alias,
@@ -296,6 +488,7 @@ async def main():
                         "efforts": model.thinking_levels or [],
                         "hidden": shadowed and alias == legacy.alias,
                         "authenticated": bool(resolve_api_key(config.get_provider_for_model(model).api_key_env_var)),
+                        **({"price": price} if (price := match_model_price(alias, catalog, prices)) else {}),
                     }
                     for alias, model in models.items()
                 ],

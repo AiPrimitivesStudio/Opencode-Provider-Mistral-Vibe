@@ -3,12 +3,15 @@
 [![npm package](https://img.shields.io/npm/v/@aiprimitivesstudio/opencode-mistral-vibe?label=npm&logo=npm)](https://www.npmjs.com/package/@aiprimitivesstudio/opencode-mistral-vibe)
 [![GitHub release](https://img.shields.io/github/v/release/AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe?label=release&logo=github)](https://github.com/AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe/releases)
 
-Adds Mistral Vibe to OpenCode as a model provider, so your coding agent runs on
-the models your Vibe plan already pays for - not on a pay-per-token API key.
+Adds Mistral Vibe to OpenCode as a model provider, so your coding agent runs on the models your Vibe plan already pays for - not on a pay-per-token API key.
+
+Bug reports, feedback and feature requests: [open an issue](https://github.com/AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe/issues) - it is the fastest way to reach the maintainer.
 
 ## Quick start
 
-On the machine running the OpenCode server, install the plugin:
+### 1. Install the plugin
+
+On the machine running the OpenCode server:
 
 ```sh
 opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe
@@ -20,44 +23,30 @@ or straight from the GitHub repository:
 opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#main::path:package"
 ```
 
-Then, inside OpenCode:
+### 2. Sign in
 
-### Already using the vibe CLI
+Run inside OpenCode:
 
-You are logged in, so you are nearly done: `/connect` -> **Mistral Vibe** ->
-**Use Vibe login** -> pick a model in `/models`. Credentials are read at request
-time, so models work immediately - no reconnect needed. (The connection badge
-may still read not-logged-in until the next refresh; reconnecting once simply
-clears it sooner.)
-
-### Starting fresh with Vibe
-
-There is no Vibe on this machine yet, so the plugin installs its own pinned
-runtime in the background on first load - give that a moment. Then log in:
-
-- **macOS / Linux** - run the login command once from a terminal, exactly as
-  the connection status names it (the plugin-managed vibe binary):
-
-```sh
-~/.config/opencode/mistral-vibe-runtime/<pinned version>/bin/vibe --setup
+```text
+/opencode-mistral-vibe:accounts login Mistral Vibe
 ```
 
-- **Windows** - use the plugin's command instead:
-  `/opencode-mistral-vibe-login Mistral Vibe` inside OpenCode. A bare
-  `vibe --setup` in a terminal fails on Windows (the OIDC browser-login bug,
-  mistral-vibe#841) - the plugin ships the fix and launches the browser
-  login with it (details below). It opens the same sign-in page and
-  confirms in the session when the login lands.
+A browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform; on Windows it is the only path that can store the login the plugin reads ([why](docs/reference.md#manual-login)).
 
-Either way it opens a browser to sign in to Mistral and stores the
-credential once in `~/.vibe` (shared with the vibe CLI, should you ever
-install it). Then `/connect` -> **Mistral Vibe** -> pick a model in
-`/models`, and start prompting.
+Upgrading from an earlier version of this plugin? Your existing login keeps working - skip ahead. ([Details](docs/reference.md#multiple-accounts))
 
-Pin a version by pointing at a tag instead of the branch
-(`#v1.0.0::path:package`), or ride the newest release with `#latest` - it moves
-with every release. A tag install stays on the version it resolved until you
-run `opencode plugin update`; `#main` follows the branch instead.
+### 3. Pick a model and go
+
+`/connect` -> **Mistral Vibe** -> **Use Vibe login** -> pick a model in `/models`. (The connection badge may lag one refresh; reconnecting once clears it sooner.)
+
+### 4. More (optional)
+
+- Another Vibe plan: `/opencode-mistral-vibe:accounts add Work` - the config entry and the guided sign-in happen for you ([multi-account guide](docs/reference.md#multiple-accounts)).
+- Health at a glance: `/opencode-mistral-vibe:status`. Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
+
+### Pinning a version
+
+Install from a tag (`#v1.1.0::path:package`) to stay on it until `opencode plugin update`, or ride the newest with `#latest` - it moves with every release. `#main` follows the branch.
 
 ## How it works
 
@@ -66,129 +55,66 @@ flowchart LR
     subgraph opencode["OpenCode - everything you already use"]
         loop["Sessions, prompts, skills, tools, agent loop"]
     end
-    subgraph vibe["Mistral Vibe - used for exactly two things"]
+    subgraph vibe["Mistral Vibe CLI - used for exactly two things"]
         cred["Your Vibe credential"]
         calls["Plan-billed model calls (Vibe's own completion adapter)"]
     end
-    mistral["Mistral API - metered against your Vibe plan"]
+    subgraph mistral["Mistral API"]
+        metered["Metered against your Vibe plan"]
+    end
     loop -->|"one bridge process per model request"| calls
     cred -.->|"signs the call"| calls
     calls -->|"HTTPS with Vibe's own client identity"| mistral
 ```
 
-OpenCode keeps ownership of everything you already use: sessions, history,
-prompts, skills, tools, approvals and the agent loop. Vibe never manages any of
-it - it contributes exactly two things: the OIDC credential, and the completion
-adapter that sends each model call with Vibe's own client identity (so Mistral
-bills your plan, not a raw API budget). The only thing that leaves the machine
-is that one HTTPS call.
+- **OpenCode keeps owning** everything you already use: sessions, history, prompts, skills, tools, approvals, the agent loop.
+- **The plugin adds exactly two things:**
+  - the OIDC credential, obtained with the login command;
+  - the plan-billed calls: each request goes out through Vibe's own completion adapter, so Mistral bills your plan, not a raw API budget.
+
+The only thing that leaves the machine is that one HTTPS call.
 
 ## Configuration
 
-All configuration lives in your OpenCode config file (`opencode.json` or
-`opencode.jsonc`) under the plugin's options:
-
-```json
-{
-  "plugins": [
-    {
-      "package": "@aiprimitivesstudio/opencode-mistral-vibe",
-      "options": {
-        "python": "C:/path/to/python.exe",
-        "vibePath": "C:/path/to/vibe.exe",
-        "prewarm": true,
-        "uv": "C:/path/to/uv.exe",
-        "basePython": "C:/path/to/python.exe",
-        "autoInstall": true,
-        "updateCheck": true,
-        "accounts": [{ "name": "Personal", "main": true }, { "name": "Work" }]
-      }
-    }
-  ]
-}
-```
-
-Every option is optional; this is the complete list:
-
-| Option        | Default          | What it does                                                                                                       |
-| ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `python`      | discovery        | An explicit interpreter path for the bridge, used as-is                                                            |
-| `vibePath`    | discovery        | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`)                                               |
-| `prewarm`     | `true`           | Keep one idle bridge with Vibe already imported (~0.6 s faster per request); `false` starts cold for every request |
-| `uv`          | `uv` on PATH     | The `uv` binary used to create the managed runtime's venv                                                          |
-| `basePython`  | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present)                                          |
-| `autoInstall` | `true`           | Install the pinned runtime automatically when nothing compatible exists                                            |
-| `updateCheck` | `true`           | Check npm for plugin updates and notify when a newer version exists                                                |
-| `accounts`    | single default   | Vibe accounts: `[{ "name": "...", "main": true }]` - one provider per account (see below)                          |
-
-Runtime resolution, the bootstrap, the auto-install boundary and process
-behavior: see [docs/reference.md](docs/reference.md).
+All configuration lives in your OpenCode config file (`opencode.json` or `opencode.jsonc`) under the plugin's options - the complete options table and examples: [docs/reference.md](docs/reference.md#configuration).
 
 ## Multiple accounts
 
-One plugin, several Vibe accounts: list them under `accounts` and each becomes
-its own provider - its own model catalog, its own connection status in
-`/connect`, billed to its own plan.
+One plugin, several Vibe accounts:
 
-- At most one account sets `main: true`; it uses the original `~/.vibe` login.
-  With no `accounts` at all you get exactly that one default account - the
-  plugin behaves as a single-account setup, credentials untouched.
-- Every other account gets its own credential file, derived from its name -
-  your current login is never touched.
-- **Onboarding is the plugin's job, not yours.** Run
-  `/opencode-mistral-vibe-login Work` inside OpenCode: a browser opens, you
-  sign in as the _Work_ account, and the login is written directly to Work's
-  own store - no backup/restore dance, nothing else on the machine changes.
-  The plugin confirms in the session when it lands; on Windows it also
-  launches the setup with the environment a bare `vibe --setup` lacks (the
-  Credential Manager bug, mistral-vibe#841).
-- An account appears in `/connect` once its login exists: until it is
-  onboarded, its provider has no models to show.
-- Then `/connect` -> **Work** -> pick a model.
+- Each account listed under `accounts` becomes its own provider: its own model catalog, its own connection status in `/connect`, billed to its own plan.
+- Onboard, remove, rename or sign in again with `/opencode-mistral-vibe:accounts add|remove|rename|login` - adding launches the guided sign-in.
+- The `main` account keeps the original `~/.vibe` login; your current login is never touched.
+- From two accounts on, a derived `mistral-vibe-auto` provider also appears: every account's models listed once, the account picked per request by remaining budget and rate-limit headroom ([details](docs/reference.md#auto-provider)).
 
-Names are matched case-insensitively by the login command; two names that
-derive the same provider id are rejected at startup with a clear error.
-Store naming and the onboarding flow in detail:
-[docs/reference.md](docs/reference.md#multiple-accounts).
+Store naming, the onboarding flow and the per-account rules: [docs/reference.md](docs/reference.md#multiple-accounts).
 
 ## Windows: the OIDC browser-login fix
 
-On Windows, the stock Vibe OIDC browser login cannot store its credential:
-Windows Credential Manager rejects the OIDC token blob (WinError 1783,
-[mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)),
-so a bare `vibe --setup` always fails there. **This plugin ships the fix** -
-a file-based keyring backend that is part of the package itself (nothing to
-install by hand) - and every login it performs launches the browser setup
-with that backend selected: the first login
-(`/opencode-mistral-vibe-login <account>`) and every added account alike.
-If you already have a working `~/.vibe` login, nothing changes for you.
+- On Windows the stock Vibe OIDC browser login cannot store its credential: Credential Manager rejects the token blob ([mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)).
+- This plugin ships the fix, and `/opencode-mistral-vibe:accounts login <account>` is the working login path on Windows.
+- A login stored any other way (an API key, or an OIDC token in the OS keyring) does not carry over - sign in once; the [docs](docs/reference.md#manual-login) cover why, and the file-keyring manual login alternative.
 
 ## Update notifications
 
-When a newer version of the plugin is available, the plugin tells you - at
-most once every 30 days per client you use (CLI, desktop app or website). The
-toast shows the new version and the upgrade command; the desktop app adds an
-Upgrade button. Set `updateCheck: false` to silence all of it. On demand, the
-`/opencode-mistral-vibe-version` command shows the installed version, the
-latest on npm and the upgrade command.
+- A newer plugin version surfaces as a toast at most once every 30 days per client, showing the new version and the upgrade command.
+- `updateCheck: false` silences it; `/opencode-mistral-vibe:version` shows the installed and latest versions on demand.
 
 ## When something fails
 
-Errors are never masked: you see the actual HTTP status, quota or auth error,
-and when OIDC credential resolution fails the plugin also reports what it
-observed on the network. Error examples, rate limits (429) and the bridge
-diagnostics log: see [docs/reference.md](docs/reference.md#troubleshooting).
+- Errors are never masked: you see the real HTTP status, quota or auth cause. Error examples, rate limits (429) and the diagnostics log: [docs/reference.md](docs/reference.md#troubleshooting).
+- For a bug report without the copy-paste legwork, `/opencode-mistral-vibe:report` hands the plugin's diagnostics to the local agent, which drafts the GitHub issue and posts it only after your approval.
+- The plugin collects nothing: the diagnostics are assembled in your session, and nothing leaves your machine except the issue you approve.
 
 ## Documentation
 
-| Doc                                    | What is inside                                                                                                                                                                                                                                     |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [docs/reference.md](docs/reference.md) | Configuration (incl. the multi-account example), runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (credential naming, the onboarding flow), all troubleshooting (errors, rate limits, diagnostics log) |
-| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (provider-per-account, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                  |
+| Doc                                    | What is inside                                                                                                                                                                                                                                             |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [docs/reference.md](docs/reference.md) | Configuration (the complete options table and examples), runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (credential naming, the onboarding flow), all troubleshooting (errors, rate limits, diagnostics log) |
+| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (provider-per-account, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                          |
 
 ## License
 
-MIT. Vibe is installed separately and remains subject to its own license and
-service terms.
+MIT. Vibe is installed separately and remains subject to its own license and service terms.
 
 Based on the original idea of [opencode-with-vibe](https://github.com/ilyhalight/opencode-with-vibe).

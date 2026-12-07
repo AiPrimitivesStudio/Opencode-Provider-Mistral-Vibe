@@ -58,13 +58,23 @@ Each configured account is a fully separate vertical slice, keyed off
   backup/restore dance an earlier design used is gone by construction.
 - An un-onboarded account serves no models, so its provider is absent from
   the model list until its credential lands (pinned by `e2e.isolated`).
+- **The auto selector** (`src/auto.ts`, pure, no options): from two accounts on it registers `mistral-vibe-auto` with the deduped union of the accounts' authenticated catalogs, keeps a per-account in-process state store (last budget, last budget error, 429 cooldowns - wiped by `resetAutoState()` on plugin setup and teardown), and routes each auto request through the selected account's bridge executor, so it reuses the per-account prewarm pool unchanged.
+- **Budget and 429 awareness ride existing paths**: the selector's ranking input is a `type: "budget"` bridge request per account (`billing/budget` under that account's own OIDC credential, refreshed at setup, every 5 minutes and lazily when stale, failures recorded with their real cause), 429s are intercepted in `process.ts`'s error path (`noteRateLimit`, clamping the forwarded Retry-After to 1 s-15 min, default 60 s), and catalog freshness is the shared 30-minute per-account refresh plus one refresh-and-reselect when no account offers the requested model (rate-limited to once per 60 s).
 
 ## Cost reporting
 
-Costs are reported from a maintained price table (`API_PRICES` in
-`package/src/index.ts`, official Mistral API rates per 1M tokens), because
-Vibe bills the workspace balance at exactly those rates. A blank cost in
-OpenCode means the model has no entry in the table yet - **not** free usage.
+Costs are reported from **live** prices, never a shipped table: on every
+catalog probe the bridge fetches the public Mistral price list (models.dev,
+which mirrors mistral.ai/pricing; USD per 1M tokens - the model-catalog
+endpoint itself carries no pricing), matches each served model by id or
+catalog alias, and attaches the price to the catalog event. The last good
+payload is cached on disk next to Vibe's catalog cache
+(`prices_source: remote|cache|none` on the event). `package/src/prices.ts`
+is only a last-good store fed by those events, plus the `-vibe-free` suffix
+rule: the named free tier is an explicit zero and is never alias-matched to
+its paid sibling. Vibe bills the workspace balance at exactly these rates. A
+blank cost in OpenCode means the model has no fetched price yet - **not**
+free usage.
 
 ## Scope and limitations
 
@@ -96,7 +106,7 @@ cd package
 npm install
 npm run test:unit     # offline gate; no API spend
 npm run typecheck
-npm run coverage:unit # offline c8 gate: >= 85% lines AND branches
+npm run coverage:unit # offline c8 gate: >= 95% lines AND >= 90% branches
 npm run coverage      # full c8 gate (includes the token-spending suites)
 npm run test:e2e      # spends real Vibe tokens
 ```
