@@ -411,7 +411,14 @@ export default Plugin.define({
         // an AbortError must be distinguishable in the server log.
         console.error("Mistral Vibe refresh failed", error instanceof Error ? error.message : String(error))
     })
-    for (const account of config.accounts) await refresh(account)
+    // The startup refresh is FIRE-AND-FORGET (the connect-startup fix):
+    // setup() settles from the storage-backed catalogs within seconds -
+    // opencode exposes nothing until it does, so a stalled or slow bridge
+    // probe must never keep the plugin invisible. refresh() keeps the
+    // per-account serialization (refreshQueues) and its chain never
+    // rejects; every probe failure still lands on that account's
+    // connection status with its real cause when it completes.
+    for (const account of config.accounts) void refresh(account)
     // The 30-minute catalog tick: refreshes EVERY account's catalog
     // (fire-and-forget; probe requests cost nothing) so fresh models appear
     // without a restart. Runs regardless of config.auto - every account
