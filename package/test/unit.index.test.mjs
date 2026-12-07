@@ -526,16 +526,28 @@ test("setup registers ONE provider with account-namespaced model ids and ONE hoo
       assert.equal(entry.info.name, "Mistral Vibe", "the provider name is the constant display name")
       assert.equal(entry.info.package, "aisdk:@opencode/vibe-agent")
     }
-    // The LAST registration (after the probe) carries every namespace: the
+    // The LAST registration (after the probes) carries every namespace: the
     // main account UNPREFIXED (v1.x-identical ids), the named account under
     // its slug with the (Account) label, the auto union under auto/. The
-    // startup refresh is fire-and-forget, so wait for the probe's reload.
-    await poll(() => ctx.calls.adds.some((entry) => entry.models.some((model) => model.id === "fake-model")), {
-      timeoutMs: 10_000,
-      intervalMs: 25,
-      label: "the probe's re-registration",
-    })
-    const models = ctx.calls.adds.at(-1).models
+    // startup refresh is fire-and-forget and each account's probe lands
+    // independently, so wait for the SETTLED registration - one carrying
+    // BOTH namespaces - instead of trusting adds.at(-1), which under load
+    // can still be the main account's reload before Work's has landed (the
+    // mid-state flake the T3 evidence run reproduced).
+    const settled = await poll(
+      () =>
+        ctx.calls.adds.find(
+          (entry) =>
+            entry.models.some((model) => model.id === "fake-model") &&
+            entry.models.some((model) => model.id === "work/fake-model"),
+        ),
+      {
+        timeoutMs: 10_000,
+        intervalMs: 25,
+        label: "the settled two-namespace registration",
+      },
+    )
+    const models = settled.models
     assert.ok(
       models.some((model) => model.id === "fake-model"),
       "the main account's ids stay unprefixed",
