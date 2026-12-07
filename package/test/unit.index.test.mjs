@@ -872,7 +872,7 @@ test("a model no account offers surfaces the original never-masked error", async
       model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }),
       (error) =>
         error.message ===
-        'No configured Mistral Vibe account offers model "kimi-k2" (mistral-vibe-auto). ' +
+        'No configured Mistral Vibe account offers model "kimi-k2" for the auto route (mistral-vibe/auto/kimi-k2). ' +
           "Configured accounts: mistral-vibe-a, mistral-vibe-b.",
     )
     assert.ok(
@@ -904,7 +904,7 @@ test("a model offered but unauthenticated everywhere counts as absent for the au
       model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }),
       (error) =>
         error.message ===
-        'No configured Mistral Vibe account offers model "fake-model" (mistral-vibe-auto). ' +
+        'No configured Mistral Vibe account offers model "fake-model" for the auto route (mistral-vibe/auto/fake-model). ' +
           "Configured accounts: mistral-vibe-a, mistral-vibe-b.",
     )
   } finally {
@@ -1110,11 +1110,11 @@ const STATUS_DESCRIPTION =
 const MODELS_DESCRIPTION = "List each account's models with costs and authenticated state"
 const REFRESH_DESCRIPTION = "Refresh every account's catalog and budget now, then summarize"
 const STATUS_FOOTER =
-  "The derived auto provider (mistral-vibe-auto, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
+  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
 const MODELS_FOOTER =
-  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the derived auto provider's union (mistral-vibe-auto, 2+ accounts) spans exactly these per-account lists, authenticated entries only."
+  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const SKIP_REASON =
-  "Budget refresh: skipped - no auto provider is configured (2+ accounts derive it; budgets are only fetched for its account ranking)."
+  "Budget refresh: skipped - no auto route is configured (2+ accounts derive it; budgets are only fetched for its account ranking)."
 const RAN_LINE = "Budget refresh: ran (the same fetch the 5-minute auto cadence uses)."
 
 const command = (ctx, name) => {
@@ -1571,6 +1571,19 @@ test("the accounts command: add with a new name steers the instruction AND launc
       assert.equal(steered.sessionID, "ses_test")
       assert.equal(steered.delivery, "steer")
       assert.ok(steered.text.includes('{ "name": "Studio" }'), "the exact JSON fragment for the surgical edit")
+      assert.ok(
+        steered.text.includes('{ "name": "Mistral Vibe", "main": true }'),
+        "the edit proposes the COMPLETE array with the main entry first",
+      )
+      assert.ok(
+        steered.text.includes('{ "name": "Work" }'),
+        "the edit proposes the existing named account ahead of the new one",
+      )
+      assert.ok(
+        steered.text.includes("set the `accounts` array of the opencode-mistral-vibe plugin options to exactly"),
+        "the edit sets the array, not just an appended entry",
+      )
+      assert.ok(steered.text.includes("as studio/<model>"), "the chain names the account's model namespace")
       assert.ok(steered.text.includes("surgically"), "the edit is surgical and comment-preserving")
       assert.ok(steered.text.includes(RELOAD_RESTART), "the pinned D3 reload/restart wording appears verbatim")
       assert.ok(steered.text.includes("launching now"), "the chain says the guided login is launching now")
@@ -1749,7 +1762,11 @@ test("the accounts command: rename steers the named-account instruction with bot
       steered.text.includes(STORE_WORK) && steered.text.includes(STORE_STUDIO),
       "both exact store paths are named",
     )
-    assert.ok(steered.text.includes("mistral-vibe-work becomes mistral-vibe-studio"), "both provider ids are named")
+    assert.ok(steered.text.includes("mistral-vibe-work becomes mistral-vibe-studio"), "both account ids are named")
+    assert.ok(
+      steered.text.includes("mistral-vibe/work/<model> becomes mistral-vibe/studio/<model>"),
+      "the namespace consequence is stated for the named account",
+    )
     assert.ok(steered.text.includes(RELOAD_RESTART), "the pinned D3 reload/restart wording appears verbatim")
   } finally {
     await teardown()

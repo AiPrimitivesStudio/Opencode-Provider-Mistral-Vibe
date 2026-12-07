@@ -49,7 +49,7 @@ export const PluginConfig = z.strictObject({
 export interface Account {
   /** Display name, exactly as configured. */
   readonly name: string
-  /** Provider id: `mistral-vibe-<slug>` (a slug already prefixed is not double-prefixed). */
+  /** The account's id: `mistral-vibe-<slug>` (a slug already prefixed is not double-prefixed); it keys the /connect card and the stored catalog. */
   readonly id: string
   /** True for THE account that uses the original `~/.vibe/file_keyring.json`. */
   readonly main: boolean
@@ -72,7 +72,7 @@ export interface Account {
 export interface AccountDraft {
   /** Display name, exactly as the draft configures it. */
   readonly name: string
-  /** Provider id: `mistral-vibe-<slug>` (a slug already prefixed is not double-prefixed). */
+  /** The account's id: `mistral-vibe-<slug>` (a slug already prefixed is not double-prefixed); it keys the /connect card and the stored catalog. */
   readonly id: string
   /** The account's credential file (`~/.vibe/file_keyring.<slug>.json`); undefined for the main account. */
   readonly credentials: string | undefined
@@ -145,7 +145,7 @@ function normalizeAccounts(input: { name?: string; main: boolean }[] | undefined
         `The account name "${account.name}" derives the reserved namespace "auto" - that namespace belongs to the derived auto route. Rename the account.`,
       )
     if (seen.has(account.id))
-      throw new Error(`Two accounts derive the same provider id "${account.id}" - give them distinct names.`)
+      throw new Error(`Two accounts derive the same account id "${account.id}" - give them distinct names.`)
     seen.add(account.id)
   }
   return accounts
@@ -182,7 +182,7 @@ export function validateNewAccountName(
       cause: `An account named "${duplicate.name}" is already configured (names match case-insensitively) - pick a different name.`,
     }
   if (existing.some((account) => account.id === id))
-    return { ok: false, cause: `Two accounts derive the same provider id "${id}" - give them distinct names.` }
+    return { ok: false, cause: `Two accounts derive the same account id "${id}" - give them distinct names.` }
   return { ok: true, draft: { name: trimmed, id, credentials: credentialFile(slug) } }
 }
 

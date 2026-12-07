@@ -355,9 +355,9 @@ const REFRESH_HEADER =
 const MODELS_HEADER =
   "opencode-mistral-vibe models: the per-account lists below come from the plugin's in-memory catalogs."
 const FOOTER =
-  "The derived auto provider (mistral-vibe-auto, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
+  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
 const MODELS_FOOTER =
-  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the derived auto provider's union (mistral-vibe-auto, 2+ accounts) spans exactly these per-account lists, authenticated entries only."
+  "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const NO_PRICE = "no price entry yet (a blank cost in OpenCode means the same - never free usage)"
 
 const notProbed = (cause: string) => `not probed (the interpreter could not be resolved: ${cause})`
@@ -669,7 +669,7 @@ export function buildRefreshMessage(data: RefreshData): string {
     data.auto.ok
       ? data.auto.value
         ? "Budget refresh: ran (the same fetch the 5-minute auto cadence uses)."
-        : "Budget refresh: skipped - no auto provider is configured (2+ accounts derive it; budgets are only fetched for its account ranking)."
+        : "Budget refresh: skipped - no auto route is configured (2+ accounts derive it; budgets are only fetched for its account ranking)."
       : `Budget refresh: unknown (real cause: ${data.auto.cause})`,
   )
   return lines.join("\n")

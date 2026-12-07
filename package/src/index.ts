@@ -107,9 +107,10 @@ export default Plugin.define({
     configureProcess({ config })
     configureRuntime({ config })
     const abort = new AbortController()
-    // Multi-account: every account is its own provider with its own catalog
-    // (scoped storage key), connection status and bridge executor. The
-    // runtime bootstrap and the update check stay package-level (shared).
+    // Multi-account: every account is its own model namespace inside the ONE
+    // provider, with its own catalog (scoped storage key), /connect card and
+    // bridge executor. The runtime bootstrap and the update check stay
+    // package-level (shared).
     const catalogs = new Map<string, Catalog>()
     for (const account of config.accounts) {
       const saved = Catalog.safeParse(await ctx.storage.get(`catalog:${account.id}`))
@@ -332,8 +333,8 @@ export default Plugin.define({
     // Refresh EVERY account's catalog - the path shared by the 30-minute tick
     // and the auto router's refresh-on-missing-model retry: allSettled,
     // non-blocking, every failure logged with its real cause, every success
-    // reloading the provider registration (so new models appear - in the
-    // per-account providers and the auto union alike - without a restart).
+    // reloading the provider registration (so new models appear - in every
+    // account namespace and the auto union alike - without a restart).
     const refreshAllCatalogs = async () => {
       const results = await Promise.allSettled(config.accounts.map((account) => refresh(account)))
       for (const result of results) {
@@ -413,7 +414,7 @@ export default Plugin.define({
     for (const account of config.accounts) await refresh(account)
     // The 30-minute catalog tick: refreshes EVERY account's catalog
     // (fire-and-forget; probe requests cost nothing) so fresh models appear
-    // without a restart. Runs regardless of config.auto - every provider
+    // without a restart. Runs regardless of config.auto - every account
     // benefits. Registered through the injectable registrar so unit tests
     // trigger the tick manually.
     const catalogTimer = catalogTick(() => void refreshAllCatalogs(), CATALOG_REFRESH_MS)
@@ -453,7 +454,7 @@ export default Plugin.define({
         })),
     })
     // The visibility commands' catalog reader: the in-memory catalogs map
-    // first (exactly the state the providers were registered from), the
+    // first (exactly the state the provider registration was built from), the
     // storage copy as the fallback for an account the map does not hold.
     const readCatalogRaw = async (accountId: string): Promise<unknown> => {
       const inMemory = catalogs.get(accountId)
@@ -654,17 +655,17 @@ export default Plugin.define({
                 `Configured accounts: ${names.join(", ")}.`
             } else if (parsed.verb === "add") {
               // The D3 idempotent path lives in the builder: an already
-              // configured name (matched case-insensitively or by provider id,
+              // configured name (matched case-insensitively or by account id,
               // the command's own pattern) steers the no-edit login pointer.
               const existing = config.accounts.find(
                 (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
               )
               if (existing !== undefined) {
-                message = buildAddInstruction(existing, names)
+                message = buildAddInstruction(existing, config.accounts)
               } else {
                 const validated = validateNewAccountName(parsed.name, config.accounts)
                 if (validated.ok) {
-                  message = buildAddInstruction(validated.draft, names)
+                  message = buildAddInstruction(validated.draft, config.accounts)
                   // The ad-hoc account derived from the name: onboardLogin
                   // needs no config entry (the store path derives from the
                   // name), so the guided sign-in launches NOW and the account
@@ -688,16 +689,15 @@ export default Plugin.define({
                     })
             } else if (parsed.verb === "login") {
               // The former standalone login command, as a verb: the same
-              // case-insensitive lookup by name or provider id, the same
+              // case-insensitive lookup by name or account id, the same
               // main/named steers, the same guided sign-in launch below.
               const account = config.accounts.find(
                 (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
               )
               if (account === undefined) {
                 message =
-                  `Account "${parsed.name}" is not configured. Creating it means: the agent adds the one-line ` +
-                  "`accounts` entry to your opencode config (you approve the edit under OpenCode's permission gate), " +
-                  "and the guided browser sign-in follows. " +
+                  `Account "${parsed.name}" is not configured. Creating it means: the agent sets the \`accounts\` array of the opencode-mistral-vibe plugin options in your opencode config ` +
+                  "(you approve the edit under OpenCode's permission gate), and the guided browser sign-in follows. " +
                   `Accept by running: /opencode-mistral-vibe:accounts add ${parsed.name} - it performs both. ` +
                   "Reject by doing nothing - nothing has been changed."
               } else {
