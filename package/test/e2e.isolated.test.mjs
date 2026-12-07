@@ -15,176 +15,231 @@ import { poll } from "./helpers.mjs"
 const skip = !process.env.OPENCODE_TEST_CLI && !existsSync(openCodeBinary())
 const options = { skip: skip ? "opencode CLI not available - isolated e2e needs a local opencode" : false }
 
-test("the staged plugin registers and answers a real completion in an isolated server", options, async () => {
-  await withIsolatedServer(
-    {
-      // Two accounts: the default (the real login) plus an un-onboarded one -
-      // the exact multi-account config this release ships.
-      accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }],
-    },
-    async (server) => {
-      const models = await isoFetch(server, "/api/model")
-      assert.equal(models.status, 200)
-      const ours = models.json.data.filter((model) => model.providerID === "mistral-vibe")
-      assert.ok(ours.length > 0, "the staged plugin's default account must register its models")
+test(
+  "the staged plugin registers one provider with account namespaces and answers real completions in an isolated server",
+  options,
+  async () => {
+    await withIsolatedServer(
+      {
+        // Two accounts: the default (the real login) plus one more - the exact
+        // multi-account config this release ships, with the per-account store
+        // this machine happens to have for the second name.
+        accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }],
+      },
+      async (server) => {
+        // ONE provider, constant: every model the plugin registers carries the
+        // mistral-vibe providerID - the main account's ids unprefixed
+        // (byte-identical to v1.x), the named account under work/, the auto
+        // route under auto/. The per-account and auto PROVIDERS are gone.
+        // The registration lands with the plugin's async setup (the stored
+        // catalogs seed it, the probe refresh reloads it), which can trail the
+        // server's first API answers - so poll for it instead of racing the
+        // first fetch.
+        const registered = await poll(
+          async () => {
+            const { json } = await isoFetch(server, "/api/model")
+            return json.data.some((model) => model.providerID === "mistral-vibe") ? json.data : undefined
+          },
+          { label: "the staged plugin's provider registration", timeoutMs: 90_000 },
+        )
+        const ours = registered.filter((model) => model.providerID === "mistral-vibe")
+        assert.ok(ours.length > 0, "the staged plugin's main account must register its models")
+        assert.ok(
+          !registered.some(
+            (model) => model.providerID === "mistral-vibe-work" || model.providerID === "mistral-vibe-auto",
+          ),
+          "the per-account and auto providers are gone - one provider holds the namespaces",
+        )
 
-      // The Work account's live auth state is machine- and time-dependent: a missing or stale credential leaves its provider pruned from the model list, a working one lists its catalog. No Work-specific models are asserted; the invariant that holds either way - the auto union draws only from the configured accounts - is asserted with the derived auto provider below.
+        // The Work account's live auth state is machine- and time-dependent: a missing or stale credential leaves its namespace empty, a working one lists its catalog under work/. No Work-specific models are asserted; the invariants that hold either way - every namespaced id sits under a configured namespace, and the auto union draws only from the configured accounts - are asserted below.
 
-      const connection = await isoFetch(server, "/api/integration/mistral-vibe")
-      assert.equal(connection.status, 200)
-      const healthy = (connection.json.data.connections ?? []).filter((entry) => !entry.status)
-      assert.ok(healthy.length > 0, "the default account's connection must be healthy")
+        // The per-account integrations: one /connect card per account even
+        // though the provider is one.
+        const connection = await isoFetch(server, "/api/integration/mistral-vibe")
+        assert.equal(connection.status, 200)
+        const healthy = (connection.json.data.connections ?? []).filter((entry) => !entry.status)
+        assert.ok(healthy.length > 0, "the default account's connection must be healthy")
+        const workIntegration = await isoFetch(server, "/api/integration/mistral-vibe-work")
+        assert.equal(workIntegration.status, 200, "the Work account keeps its own /connect card")
 
-      // The derived auto provider (2+ accounts): registered with the deduped union of the accounts' AUTHENTICATED catalogs, recomputed on every provider reload - poll until it carries models, since the reload that fills it fires when the first account's probe lands.
-      const modelList = await poll(
-        async () => {
-          const { json } = await isoFetch(server, "/api/model")
-          return json.data.some((model) => model.providerID === "mistral-vibe-auto") ? json.data : undefined
-        },
-        { label: "the derived mistral-vibe-auto provider's union models", timeoutMs: 90_000 },
-      )
-      const auto = modelList.filter((model) => model.providerID === "mistral-vibe-auto")
-      const autoIds = auto.map((model) => model.id)
-      const defaultIds = modelList.filter((model) => model.providerID === "mistral-vibe").map((model) => model.id)
-      const workIds = modelList.filter((model) => model.providerID === "mistral-vibe-work").map((model) => model.id)
-      assert.ok(auto.length > 0, "the derived auto provider must register with the two-account config")
-      assert.equal(new Set(autoIds).size, autoIds.length, "the auto union must list no duplicate model ids")
-      const missing = defaultIds.filter((id) => !autoIds.includes(id))
-      assert.deepEqual(
-        missing,
-        [],
-        `the auto union must carry every model of the default provider (missing: ${missing.join(", ")})`,
-      )
-      const foreign = autoIds.filter((id) => !defaultIds.includes(id) && !workIds.includes(id))
-      assert.deepEqual(
-        foreign,
-        [],
-        `the auto union must draw only from the configured accounts (foreign: ${foreign.join(", ")})`,
-      )
+        // The auto route (2+ accounts): the auto/ namespace inside the one provider, registered with the deduped union of the accounts' AUTHENTICATED catalogs, recomputed on every provider reload - poll until it carries models, since the reload that fills it fires when the first account's probe lands.
+        const fresh = await poll(
+          async () => {
+            const { json } = await isoFetch(server, "/api/model")
+            return json.data.some((model) => model.providerID === "mistral-vibe" && model.id.startsWith("auto/"))
+              ? json.data
+              : undefined
+          },
+          { label: "the auto/ namespace's union models", timeoutMs: 90_000 },
+        )
+        const auto = fresh.filter((model) => model.providerID === "mistral-vibe" && model.id.startsWith("auto/"))
+        const autoTails = auto.map((model) => model.id.slice("auto/".length))
+        const mainIds = fresh
+          .filter((model) => model.providerID === "mistral-vibe" && !model.id.includes("/"))
+          .map((model) => model.id)
+        const workTails = fresh
+          .filter((model) => model.providerID === "mistral-vibe" && model.id.startsWith("work/"))
+          .map((model) => model.id.slice("work/".length))
+        const configuredTails = [...mainIds, ...workTails]
+        assert.ok(auto.length > 0, "the auto route must register its union with the two-account config")
+        assert.equal(new Set(autoTails).size, autoTails.length, "the auto union must list no duplicate raw model ids")
+        const missing = mainIds.filter((id) => !autoTails.includes(id))
+        assert.deepEqual(
+          missing,
+          [],
+          `the auto union must carry every model of the default account (missing: ${missing.join(", ")})`,
+        )
+        const foreign = autoTails.filter((id) => !configuredTails.includes(id))
+        assert.deepEqual(
+          foreign,
+          [],
+          `the auto union must draw only from the configured accounts (foreign: ${foreign.join(", ")})`,
+        )
+        const namespaces = [
+          ...new Set(
+            fresh
+              .filter((model) => model.providerID === "mistral-vibe" && model.id.includes("/"))
+              .map((model) => model.id.slice(0, model.id.indexOf("/"))),
+          ),
+        ]
+        assert.deepEqual(
+          namespaces,
+          [...namespaces].filter((namespace) => namespace === "auto" || namespace === "work"),
+          `only the configured namespaces appear (got: ${namespaces.join(", ")})`,
+        )
 
-      // On a poll timeout, surface the turn's observable state (message types, model ids, text snippets, the idle outcome - never usage or cost figures) so a stalled or errored completion reports its real cause.
-      const sessionState = async (session) => {
-        const { json } = await isoFetch(server, `/api/session/${session}/message?limit=10`)
-        return (json.data ?? [])
-          .map((message) => {
-            if (message.type === "assistant") {
-              const text = (message.content ?? [])
+        // On a poll timeout, surface the turn's observable state (message types, model ids, text snippets, the idle outcome - never usage or cost figures) so a stalled or errored completion reports its real cause.
+        const sessionState = async (session) => {
+          const { json } = await isoFetch(server, `/api/session/${session}/message?limit=10`)
+          return (json.data ?? [])
+            .map((message) => {
+              if (message.type === "assistant") {
+                const text = (message.content ?? [])
+                  .filter((part) => part.type === "text")
+                  .map((part) => part.text)
+                  .join("")
+                return `assistant(model=${message.model?.providerID}/${message.model?.id}, text=${JSON.stringify(text.slice(0, 80))})`
+              }
+              if (message.type === "idle") return `idle(outcome=${message.outcome})`
+              return message.type
+            })
+            .join(" | ")
+        }
+
+        // A real completion through the main account's UNPREFIXED model: session -> model switch -> prompt -> assistant answer - the reference is byte-identical to v1.x end to end.
+        const created = await isoFetch(server, "/api/session", {
+          method: "POST",
+          body: JSON.stringify({ title: "isolated pre-release e2e" }),
+          headers: { "Content-Type": "application/json" },
+        })
+        assert.equal(created.status, 200)
+        const sessionID = created.json.data?.id
+        assert.ok(sessionID, `session creation returned: ${JSON.stringify(created.json).slice(0, 200)}`)
+        try {
+          const model = fresh.find((entry) => entry.providerID === "mistral-vibe" && !entry.id.includes("/"))
+          assert.ok(model, "the main account must serve an unprefixed model id")
+          const switched = await isoFetch(server, `/api/session/${sessionID}/model`, {
+            method: "POST",
+            body: JSON.stringify({ model: { id: model.id, providerID: model.providerID } }),
+            headers: { "Content-Type": "application/json" },
+          })
+          assert.ok(switched.status < 300, `switchModel failed (${switched.status})`)
+          const prompted = await isoFetch(server, `/api/session/${sessionID}/prompt`, {
+            method: "POST",
+            body: JSON.stringify({ text: "Reply with exactly OK and nothing else.", agent: "build" }),
+            headers: { "Content-Type": "application/json" },
+          })
+          assert.equal(prompted.status, 200, `prompt failed: ${JSON.stringify(prompted.json).slice(0, 200)}`)
+          const answer = await poll(
+            async () => {
+              const { json } = await isoFetch(server, `/api/session/${sessionID}/message?limit=10`)
+              const assistant = json.data.find((message) => message.type === "assistant")
+              if (!assistant) return undefined
+              const text = (assistant.content ?? [])
                 .filter((part) => part.type === "text")
                 .map((part) => part.text)
                 .join("")
-              return `assistant(model=${message.model?.providerID}/${message.model?.id}, text=${JSON.stringify(text.slice(0, 80))})`
-            }
-            if (message.type === "idle") return `idle(outcome=${message.outcome})`
-            return message.type
+              return text.trim() ? { assistant, text } : undefined
+            },
+            { label: "isolated assistant answer", timeoutMs: 240_000 },
+          ).catch(async (error) => {
+            throw new Error(`${error.message}; session state: ${await sessionState(sessionID)}`)
           })
-          .join(" | ")
-      }
+          assert.ok(answer.text.length > 0, "the isolated server must produce an assistant answer")
+          assert.equal(answer.assistant.model?.providerID, "mistral-vibe")
+          assert.ok(
+            !(answer.assistant.model?.id ?? "").includes("/"),
+            `the main account's reference must stay unprefixed end to end, got: ${answer.assistant.model?.id}`,
+          )
+        } finally {
+          await isoFetch(server, `/api/session/${sessionID}`, { method: "DELETE" })
+        }
 
-      // A real completion through the staged plugin: session -> model switch
-      // -> prompt -> assistant answer on the default account.
-      const created = await isoFetch(server, "/api/session", {
-        method: "POST",
-        body: JSON.stringify({ title: "isolated pre-release e2e" }),
-        headers: { "Content-Type": "application/json" },
-      })
-      assert.equal(created.status, 200)
-      const sessionID = created.json.data?.id
-      assert.ok(sessionID, `session creation returned: ${JSON.stringify(created.json).slice(0, 200)}`)
-      try {
-        const model = ours[0]
-        const switched = await isoFetch(server, `/api/session/${sessionID}/model`, {
+        // ONE real completion through the auto route: the namespaced auto/ reference rides the ONE provider, the selector picks the serving account (whichever ranks - the assertion is only that it succeeds), proving the live chain registration -> union catalog -> parseModelRef at the single hook -> selection -> the selected account's bridge -> result.
+        const createdAuto = await isoFetch(server, "/api/session", {
           method: "POST",
-          body: JSON.stringify({ model: { id: model.id, providerID: model.providerID } }),
+          body: JSON.stringify({ title: "isolated auto-route e2e" }),
           headers: { "Content-Type": "application/json" },
         })
-        assert.ok(switched.status < 300, `switchModel failed (${switched.status})`)
-        const prompted = await isoFetch(server, `/api/session/${sessionID}/prompt`, {
-          method: "POST",
-          body: JSON.stringify({ text: "Reply with exactly OK and nothing else.", agent: "build" }),
-          headers: { "Content-Type": "application/json" },
-        })
-        assert.equal(prompted.status, 200, `prompt failed: ${JSON.stringify(prompted.json).slice(0, 200)}`)
-        const answer = await poll(
-          async () => {
-            const { json } = await isoFetch(server, `/api/session/${sessionID}/message?limit=10`)
-            const assistant = json.data.find((message) => message.type === "assistant")
-            if (!assistant) return undefined
-            const text = (assistant.content ?? [])
-              .filter((part) => part.type === "text")
-              .map((part) => part.text)
-              .join("")
-            return text.trim() ? { assistant, text } : undefined
-          },
-          { label: "isolated assistant answer", timeoutMs: 240_000 },
-        ).catch(async (error) => {
-          throw new Error(`${error.message}; session state: ${await sessionState(sessionID)}`)
-        })
-        assert.ok(answer.text.length > 0, "the isolated server must produce an assistant answer")
-        assert.equal(answer.assistant.model?.providerID, "mistral-vibe")
-      } finally {
-        await isoFetch(server, `/api/session/${sessionID}`, { method: "DELETE" })
-      }
-
-      // ONE real completion through the auto provider: the selector picks the serving account (whichever ranks - the assertion is only that it succeeds), proving the live chain registration -> union catalog -> selection -> the selected account's bridge -> result.
-      const createdAuto = await isoFetch(server, "/api/session", {
-        method: "POST",
-        body: JSON.stringify({ title: "isolated auto-provider e2e" }),
-        headers: { "Content-Type": "application/json" },
-      })
-      assert.equal(createdAuto.status, 200)
-      const autoSessionID = createdAuto.json.data?.id
-      assert.ok(autoSessionID, `session creation returned: ${JSON.stringify(createdAuto.json).slice(0, 200)}`)
-      try {
-        const autoModel = auto[0]
-        const switchedAuto = await isoFetch(server, `/api/session/${autoSessionID}/model`, {
-          method: "POST",
-          body: JSON.stringify({ model: { id: autoModel.id, providerID: autoModel.providerID } }),
-          headers: { "Content-Type": "application/json" },
-        })
-        assert.ok(switchedAuto.status < 300, `switchModel to the auto provider failed (${switchedAuto.status})`)
-        const promptedAuto = await isoFetch(server, `/api/session/${autoSessionID}/prompt`, {
-          method: "POST",
-          body: JSON.stringify({ text: "Reply with exactly OK and nothing else.", agent: "build" }),
-          headers: { "Content-Type": "application/json" },
-        })
-        assert.equal(promptedAuto.status, 200, `prompt failed: ${JSON.stringify(promptedAuto.json).slice(0, 200)}`)
-        const autoAnswer = await poll(
-          async () => {
-            const { json } = await isoFetch(server, `/api/session/${autoSessionID}/message?limit=10`)
-            const assistant = json.data.find((message) => message.type === "assistant")
-            if (!assistant) return undefined
-            const text = (assistant.content ?? [])
-              .filter((part) => part.type === "text")
-              .map((part) => part.text)
-              .join("")
-            return text.trim() ? { assistant, text } : undefined
-          },
-          { label: "isolated auto-provider answer", timeoutMs: 240_000 },
-        ).catch(async (error) => {
-          throw new Error(`${error.message}; session state: ${await sessionState(autoSessionID)}`)
-        })
-        assert.ok(autoAnswer.text.length > 0, "the auto provider must produce an assistant answer")
-        assert.equal(autoAnswer.assistant.model?.providerID, "mistral-vibe-auto")
-        assert.equal(autoAnswer.assistant.model?.id, autoModel.id)
-        // The turn must settle without an error outcome - the finish signal.
-        const autoIdle = await poll(
-          async () => {
-            const { json } = await isoFetch(server, `/api/session/${autoSessionID}/message?limit=10`)
-            return json.data[0]?.type === "idle" ? json.data[0] : undefined
-          },
-          { label: "auto-provider session idle", timeoutMs: 60_000 },
-        )
-        assert.equal(
-          autoIdle.outcome,
-          "succeeded",
-          `the auto-provider turn must succeed: ${JSON.stringify(autoIdle).slice(0, 200)}`,
-        )
-      } finally {
-        await isoFetch(server, `/api/session/${autoSessionID}`, { method: "DELETE" })
-      }
-    },
-  )
-})
+        assert.equal(createdAuto.status, 200)
+        const autoSessionID = createdAuto.json.data?.id
+        assert.ok(autoSessionID, `session creation returned: ${JSON.stringify(createdAuto.json).slice(0, 200)}`)
+        try {
+          const autoModel = auto[0]
+          const switchedAuto = await isoFetch(server, `/api/session/${autoSessionID}/model`, {
+            method: "POST",
+            body: JSON.stringify({ model: { id: autoModel.id, providerID: autoModel.providerID } }),
+            headers: { "Content-Type": "application/json" },
+          })
+          assert.ok(switchedAuto.status < 300, `switchModel to the auto route failed (${switchedAuto.status})`)
+          const promptedAuto = await isoFetch(server, `/api/session/${autoSessionID}/prompt`, {
+            method: "POST",
+            body: JSON.stringify({ text: "Reply with exactly OK and nothing else.", agent: "build" }),
+            headers: { "Content-Type": "application/json" },
+          })
+          assert.equal(promptedAuto.status, 200, `prompt failed: ${JSON.stringify(promptedAuto.json).slice(0, 200)}`)
+          const autoAnswer = await poll(
+            async () => {
+              const { json } = await isoFetch(server, `/api/session/${autoSessionID}/message?limit=10`)
+              const assistant = json.data.find((message) => message.type === "assistant")
+              if (!assistant) return undefined
+              const text = (assistant.content ?? [])
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("")
+              return text.trim() ? { assistant, text } : undefined
+            },
+            { label: "isolated auto-route answer", timeoutMs: 240_000 },
+          ).catch(async (error) => {
+            throw new Error(`${error.message}; session state: ${await sessionState(autoSessionID)}`)
+          })
+          assert.ok(autoAnswer.text.length > 0, "the auto route must produce an assistant answer")
+          assert.equal(
+            autoAnswer.assistant.model?.providerID,
+            "mistral-vibe",
+            "the auto reference rides the one provider",
+          )
+          assert.equal(autoAnswer.assistant.model?.id, autoModel.id, "the namespaced auto reference survives the turn")
+          // The turn must settle without an error outcome - the finish signal.
+          const autoIdle = await poll(
+            async () => {
+              const { json } = await isoFetch(server, `/api/session/${autoSessionID}/message?limit=10`)
+              return json.data[0]?.type === "idle" ? json.data[0] : undefined
+            },
+            { label: "auto-route session idle", timeoutMs: 60_000 },
+          )
+          assert.equal(
+            autoIdle.outcome,
+            "succeeded",
+            `the auto-route turn must succeed: ${JSON.stringify(autoIdle).slice(0, 200)}`,
+          )
+        } finally {
+          await isoFetch(server, `/api/session/${autoSessionID}`, { method: "DELETE" })
+        }
+      },
+    )
+  },
+)
 
 test("a callback failure inside the isolated harness propagates (never masked by the cleanup)", options, async () => {
   await assert.rejects(
