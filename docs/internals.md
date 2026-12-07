@@ -31,27 +31,15 @@ model request:
 
 ## Multiple accounts
 
-Each configured account is a fully separate vertical slice, keyed off
-`config.ts`'s `Account` normalization:
+Each configured account is a fully separate vertical slice, keyed off `config.ts`'s `Account` normalization:
 
-- **One provider per account**: `index.ts` registers a `Provider` per account
-  (`mistral-vibe-<slug>`; the main account keeps the bare `mistral-vibe` id)
-  and one sdk hook per account, scoped to that provider id - every model of
-  that provider runs through **its** account's bridge executor. Catalogs,
-  connection status and `refresh` are per-account too.
-- **The pool is keyed by account**: one idle prewarmed worker per account
-  (`process.ts`); accounts never share workers, and an env-identity
-  comparison guards reuse within an account.
-- **The credential contract is `VIBE_FILE_KEYRING_PATH`**: a named account's
-  bridge and onboarding run with the variable pointing at that account's own
-  store (`~/.vibe/file_keyring.<slug>.json`). The main/default account gets
-  **no override** - the original `~/.vibe/file_keyring.json`. `VIBE_HOME` is
-  deliberately **not** used to relocate credentials: Vibe's fallback to the
-  original store is hardcoded, so it cannot isolate accounts.
+- **One provider, account namespaces**: `index.ts` registers ONE provider (`mistral-vibe`, the constant display name "Mistral Vibe") in a single `editor.add` - the main account's model ids unprefixed (byte-identical to v1.x), each named account's under `<slug>/<model>` (labeled with the account name), the auto union under `auto/<model>` from two accounts on. One sdk hook scoped to the provider parses the incoming model id with `config.ts`'s `parseModelRef` (the FIRST slash is the namespace boundary) and hands VibeModel the RAW catalog id with the executor bound to the routed account's bridge - nothing below the hook (bridge, `model.ts`, prices, efforts) ever sees a namespaced id, and an unknown namespace head falls back to the main account with the whole string as the raw id (never a silent drop). Catalogs and `refresh` are per-account.
+- **Integrations stay per-account**: `/connect` shows one card per account (`mistral-vibe`, `mistral-vibe-<slug>`) even though the provider is one - the plugin needs every account live simultaneously, each with its own connection state and `credential.switched` refresh, and the credentials live in Vibe's own stores, so the per-account cards are the honest connection surface.
+- **The pool is keyed by account**: one idle prewarmed worker per account (`process.ts`); accounts never share workers, and an env-identity comparison guards reuse within an account.
+- **The credential contract is `VIBE_FILE_KEYRING_PATH`**: a named account's bridge and onboarding run with the variable pointing at that account's own store (`~/.vibe/file_keyring.<slug>.json`). The main/default account gets **no override** - the original `~/.vibe/file_keyring.json`. `VIBE_HOME` is deliberately **not** used to relocate credentials: Vibe's fallback to the original store is hardcoded, so it cannot isolate accounts.
 - **The file-keyring backend ships with the plugin** (`src/vibe_file_keyring.py`), selected via `PYTHON_KEYRING_BACKEND` with the plugin's own `src/` on `PYTHONPATH` - the Windows Credential Manager blob limit fix (mistral-vibe#841) has no hand-provisioned dependency. The onboarding flow (`accounts.ts` `onboardLogin`) launches the shipped headless sign-in driver (`src/oidc_login.py`, never the `vibe` TUI, which cannot run without an interactive terminal) through the interpreter the bridge resolves, with the same environment plus the account's `VIBE_FILE_KEYRING_PATH`; the driver opens the browser itself, relays its authorization URL into the session, and a failure rejects immediately with the child's real captured output, while the store poll remains the completion verdict. It polls the store directly, and never touches any other file - the backup/restore dance an earlier design used is gone by construction.
-- An un-onboarded account serves no models, so its provider is absent from
-  the model list until its credential lands (pinned by `e2e.isolated`).
-- **The auto selector** (`src/auto.ts`, pure, no options): from two accounts on it registers `mistral-vibe-auto` with the deduped union of the accounts' authenticated catalogs, keeps a per-account in-process state store (last budget, last budget error, 429 cooldowns - wiped by `resetAutoState()` on plugin setup and teardown), and routes each auto request through the selected account's bridge executor, so it reuses the per-account prewarm pool unchanged.
+- An un-onboarded account serves no models, so its models are absent from the provider's list until its credential lands (pinned by `e2e.isolated`).
+- **The auto selector** (`src/auto.ts`, pure, no options): from two accounts on the provider's model list gains the `auto/` namespace - the deduped union of the accounts' authenticated catalogs - and the single hook routes each `auto/<model>` request through the account the selector picks, running it on that account's bridge executor, so it reuses the per-account prewarm pool unchanged. It keeps a per-account in-process state store (last budget, last budget error, 429 cooldowns - wiped by `resetAutoState()` on plugin setup and teardown).
 - **Budget and 429 awareness ride existing paths**: the selector's ranking input is a `type: "budget"` bridge request per account (`billing/budget` under that account's own OIDC credential, refreshed at setup, every 5 minutes and lazily when stale, failures recorded with their real cause), 429s are intercepted in `process.ts`'s error path (`noteRateLimit`, clamping the forwarded Retry-After to 1 s-15 min, default 60 s), and catalog freshness is the shared 30-minute per-account refresh plus one refresh-and-reselect when no account offers the requested model (rate-limited to once per 60 s).
 
 ## Cost reporting

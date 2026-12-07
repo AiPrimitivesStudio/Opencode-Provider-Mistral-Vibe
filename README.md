@@ -35,7 +35,7 @@ Run inside OpenCode:
 
 A browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform; on Windows it is the only path that can store the login the plugin reads ([why](docs/reference.md#manual-login)).
 
-Upgrading from an earlier version of this plugin? Your existing login keeps working - skip ahead. ([Details](docs/reference.md#multiple-accounts))
+Upgrading from an earlier version of this plugin? Your existing login keeps working and your main-account model references are unchanged - namespaced references moved, see the [migration table](docs/reference.md#migrating-from-v1x).
 
 ### 3. Pick a model and go
 
@@ -43,7 +43,7 @@ Upgrading from an earlier version of this plugin? Your existing login keeps work
 
 ### 4. More (optional)
 
-- Another Vibe plan: `/opencode-mistral-vibe:accounts add Work` - the config entry and the guided sign-in happen for you ([multi-account guide](docs/reference.md#multiple-accounts)).
+- Another Vibe plan: `/opencode-mistral-vibe:accounts add Work` - the config entry and the guided sign-in happen for you, and its models appear as `work/<model>` inside the Mistral Vibe provider ([multi-account guide](docs/reference.md#multiple-accounts)).
 - Health at a glance: `/opencode-mistral-vibe:status`. Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
 
 ### Pinning a version
@@ -82,12 +82,12 @@ All configuration lives in your OpenCode config file (`opencode.json` or `openco
 
 ## Multiple accounts
 
-One plugin, several Vibe accounts:
+One provider, several Vibe accounts:
 
-- Each account listed under `accounts` becomes its own provider: its own model catalog, its own connection status in `/connect`, billed to its own plan.
+- The `main` account keeps the original `~/.vibe` login and its unprefixed model ids; a named account serves its models as `<slug>/<model>` (for example `work/mistral-medium-3.5`), with its own card in `/connect`, billed to its own plan. Adding an account never changes an existing model reference.
 - Onboard, remove, rename or sign in again with `/opencode-mistral-vibe:accounts add|remove|rename|login` - adding launches the guided sign-in.
-- The `main` account keeps the original `~/.vibe` login; your current login is never touched.
-- From two accounts on, a derived `mistral-vibe-auto` provider also appears: every account's models listed once, the account picked per request by remaining budget and rate-limit headroom ([details](docs/reference.md#auto-provider)).
+- From two accounts on, the `auto/` route appears: every account's authenticated models listed once as `auto/<model>`, the serving account picked per request by remaining budget and rate-limit headroom ([details](docs/reference.md#the-auto-route)).
+- Moving from v1.x? Every account now lives inside the one provider as a namespace: the [migration table](docs/reference.md#migrating-from-v1x) maps every reference form.
 
 Store naming, the onboarding flow and the per-account rules: [docs/reference.md](docs/reference.md#multiple-accounts).
 
@@ -112,8 +112,8 @@ Store naming, the onboarding flow and the per-account rules: [docs/reference.md]
 
 | Doc                                    | What is inside                                                                                                                                                                                                                                             |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [docs/reference.md](docs/reference.md) | Configuration (the complete options table and examples), runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (credential naming, the onboarding flow), all troubleshooting (errors, rate limits, diagnostics log) |
-| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (provider-per-account, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                          |
+| [docs/reference.md](docs/reference.md) | Configuration (the complete options table and examples), runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (namespaces, credential naming, the onboarding flow, the v1.x migration table), all troubleshooting (errors, rate limits, diagnostics log) |
+| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (the single provider with account namespaces, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                          |
 
 ## License
 
