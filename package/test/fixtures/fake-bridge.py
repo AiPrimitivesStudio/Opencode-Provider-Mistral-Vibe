@@ -8,6 +8,7 @@ Run with: python -u fake-bridge.py
 import json
 import os
 import sys
+import time
 
 CATALOG = {
     "type": "catalog",
@@ -102,23 +103,76 @@ EXTRA_MODEL = {
 # warm workers.
 catalog_probes = 0
 
+# The file-backed counter is shared by concurrent bridge workers (the
+# two-account refresh probes both accounts at the same moment), so its
+# read-modify-write runs under an O_EXCL lockfile next to the counter file.
+# The critical section is a few syscalls; a lock older than this timeout means
+# its holder died mid-probe and is broken so acquisition can restart.
+PROBE_LOCK_TIMEOUT_SECONDS = 5.0
+PROBE_LOCK_RETRY_SLEEP_SECONDS = 0.001
+
+
+def _acquire_probe_lock(lock_file):
+    """Take the probe-counter lockfile (True) or report it unusable here (False).
+
+    os.O_CREAT | os.O_EXCL is atomic on Windows and POSIX alike, so two
+    processes can never both hold the lock. Retry with a tiny sleep, bounded
+    by the timeout: past it the lock is stale (the holder died inside the
+    critical section), so it is unlinked and the acquisition restarts with a
+    fresh timeout budget.
+    """
+    deadline = time.monotonic() + PROBE_LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            handle = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if time.monotonic() < deadline:
+                time.sleep(PROBE_LOCK_RETRY_SLEEP_SECONDS)
+                continue
+            try:
+                os.unlink(lock_file)
+            except OSError:
+                pass
+            deadline = time.monotonic() + PROBE_LOCK_TIMEOUT_SECONDS
+            continue
+        except OSError:
+            return False
+        os.close(handle)
+        return True
+
+
+def _release_probe_lock(lock_file):
+    try:
+        os.unlink(lock_file)
+    except OSError:
+        pass
+
 
 def next_catalog_probe():
     """Probe index of a catalog-appears request (0 = the first probe).
 
     File-backed (FAKE_BRIDGE_CATALOG_COUNTER_FILE) when the test provides a
     counter file, so the count survives process boundaries; otherwise in-process.
+    The file-backed read-modify-write is locked: the two-account refresh runs
+    both bridge workers concurrently, and without the lock both can read the
+    counter before either writes - sharing an index and losing an increment.
     """
     global catalog_probes
     counter_file = os.environ.get("FAKE_BRIDGE_CATALOG_COUNTER_FILE")
     if counter_file:
+        lock_file = counter_file + ".lock"
+        locked = _acquire_probe_lock(lock_file)
         try:
-            with open(counter_file) as handle:
-                count = int(handle.read().strip() or "0")
-        except (OSError, ValueError):
-            count = 0
-        with open(counter_file, "w") as handle:
-            handle.write(str(count + 1))
+            try:
+                with open(counter_file) as handle:
+                    count = int(handle.read().strip() or "0")
+            except (OSError, ValueError):
+                count = 0
+            with open(counter_file, "w") as handle:
+                handle.write(str(count + 1))
+        finally:
+            if locked:
+                _release_probe_lock(lock_file)
         return count
     count = catalog_probes
     catalog_probes += 1
