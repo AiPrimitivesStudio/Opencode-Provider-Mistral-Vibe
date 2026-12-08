@@ -552,6 +552,12 @@ test("setup registers ONE provider with account-namespaced model ids and ONE hoo
       models.some((model) => model.id === "fake-model"),
       "the main account's ids stay unprefixed",
     )
+    const mainModel = models.find((model) => model.id === "fake-model")
+    assert.equal(
+      mainModel.name,
+      "Fake Model",
+      "a main account with the default name stays unlabeled (the v1.x single-account display)",
+    )
     const work = models.find((model) => model.id === "work/fake-model")
     assert.ok(work, "the named account's model is registered under its namespace")
     assert.equal(work.name, "Fake Model (Work)", "the namespaced model carries the (Account) label")
@@ -562,6 +568,35 @@ test("setup registers ONE provider with account-namespaced model ids and ONE hoo
     assert.equal(ctx.calls.hooks.length, 1, "one sdk hook for the single provider")
     assert.equal(ctx.calls.hooks[0].options.providerID, "mistral-vibe")
     assert.equal(ctx.calls.integrationUpdate.id, "mistral-vibe-work", "the integration transform covers every account")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("a custom-named main account labels its unprefixed models like a named account", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Green", main: true }, { name: "Yellow" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const settled = await poll(
+      () =>
+        ctx.calls.adds.find(
+          (entry) =>
+            entry.models.some((model) => model.id === "fake-model") &&
+            entry.models.some((model) => model.id === "yellow/fake-model"),
+        ),
+      { timeoutMs: 10_000, intervalMs: 25, label: "the settled two-namespace registration" },
+    )
+    const main = settled.models.find((model) => model.id === "fake-model")
+    assert.ok(main, "the main account's ids stay unprefixed")
+    assert.equal(main.name, "Fake Model (Green)", "the named main account's models carry its (Name) label")
+    const yellow = settled.models.find((model) => model.id === "yellow/fake-model")
+    assert.equal(yellow.name, "Fake Model (Yellow)", "the named account carries its (Name) label")
+    const auto = settled.models.find((model) => model.id === "auto/fake-model")
+    assert.equal(auto.name, "Fake Model (Auto)", "the auto union carries the (Auto) label")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
