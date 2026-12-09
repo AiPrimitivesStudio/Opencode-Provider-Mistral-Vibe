@@ -94,3 +94,18 @@ test("package.json declares the prepack hook so every pack and publish builds th
     "the prepack hook must run the npm README generator on every pack and publish path",
   )
 })
+
+test("the prepack hook is the guarded form and skips generation in a bare tree", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+  const guard = pkg.scripts.prepack ?? ""
+  assert.match(guard, /^node -e /, "the prepack hook must be the guarded node -e form")
+  const js = guard.replace(/^node -e /, "").replace(/^"|"$/g, "")
+  const bare = mkdtempSync(join(tmpdir(), "vibe-prepack-bare-"))
+  try {
+    mkdirSync(join(bare, "package"), { recursive: true }) // no ../scripts beside it - a bare extracted tree
+    const run_ = spawnSync(process.execPath, ["-e", js], { cwd: join(bare, "package"), encoding: "utf8" })
+    assert.equal(run_.status, 0, `the guard must skip in a bare tree: ${run_.stderr}`)
+  } finally {
+    rmSync(bare, { recursive: true, force: true })
+  }
+})
