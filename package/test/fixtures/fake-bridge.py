@@ -221,6 +221,8 @@ elif scenario == "bridge-error-headers":
             "url": "https://api.mistral.ai/v1/chat/completions",
         }
     )
+elif scenario == "credential-dead":
+    send({"type": "error", "message": "Platform credential is reauthentication_required"})
 elif scenario == "bridge-error-no-status":
     send({"type": "error", "message": "no status in this failure"})
 elif scenario == "unauthenticated-catalog":

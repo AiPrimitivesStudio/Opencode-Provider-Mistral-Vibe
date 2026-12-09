@@ -51,6 +51,11 @@ function mockContext({ workspaceID, saved, connection, options, projectDirectory
     },
   })
   let transform
+  // The credential-death store is STATEFUL in the mock: clearDeath reads the
+  // recorded death before clearing, so a get that answers undefined for the
+  // key would turn every clear into a no-op (the exact fidelity gap the
+  // healthy-probe test exists to catch).
+  let credentialDeathStore
   const ctx = {
     location: {
       workspaceID,
@@ -62,8 +67,17 @@ function mockContext({ workspaceID, saved, connection, options, projectDirectory
       // tests, keeping the suite hermetic (no real registry fetch). Catalog
       // keys are per-account (catalog:<providerId>).
       get: async (key) =>
-        key.startsWith("catalog") ? saved : key === "update" ? { lastCheck: Date.now() } : undefined,
-      set: async (key, value) => calls.storageSet.push({ key, value }),
+        key.startsWith("catalog")
+          ? saved
+          : key === "update"
+            ? { lastCheck: Date.now() }
+            : key === "credential-death"
+              ? credentialDeathStore
+              : undefined,
+      set: async (key, value) => {
+        if (key === "credential-death") credentialDeathStore = value
+        calls.storageSet.push({ key, value })
+      },
     },
     provider: {
       transform: async (editor) => {
@@ -2236,5 +2250,79 @@ test("the accounts command: a failed guided login steers the real cause and chan
     }
   } finally {
     _setLoginDeps(undefined)
+  }
+})
+
+// --- credential-death DETECTION (plan-credential-death-toast, index surface) ---
+// The refresh's probe failure must, beyond the existing honest needs_auth
+// status, RECORD the death in the shared "credential-death" store (per-account
+// entries of { id, name, at, lastNotifiedAt } - the shape the TUI/GUI toasts
+// read), and a subsequent healthy probe must clear the entry.
+
+test("a credential-death probe failure lands needs_auth AND records the death in the credential-death store", async () => {
+  process.env.FAKE_BRIDGE_SCENARIO = "credential-dead"
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(() => ctx.calls.status.some((entry) => entry.status !== undefined), {
+      timeoutMs: 10_000,
+      intervalMs: 25,
+      label: "the needs_auth status",
+    })
+    assert.equal(
+      ctx.calls.status.at(-1).status.status,
+      "needs_auth",
+      "the existing honest needs_auth behavior is unchanged",
+    )
+    assert.match(
+      ctx.calls.status.at(-1).status.message,
+      /reauthentication_required/,
+      "the status message carries the real cause",
+    )
+    const deaths = ctx.calls.storageSet.filter((entry) => entry.key === "credential-death")
+    assert.ok(deaths.length >= 1, "the detection must write the credential-death store, got none")
+    const recorded = deaths.at(-1).value["mistral-vibe"]
+    assert.ok(recorded, "the death entry is keyed by the account's id")
+    assert.equal(recorded.id, "mistral-vibe", "the death entry names the account's id")
+    assert.equal(recorded.name, "Mistral Vibe", "the death entry names the account's display name")
+    assert.equal(typeof recorded.at, "number", "the death entry carries its timestamp")
+    assert.equal(recorded.lastNotifiedAt, undefined, "a fresh death starts never-notified")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("a subsequent healthy probe clears the recorded credential death", async () => {
+  process.env.FAKE_BRIDGE_SCENARIO = "credential-dead"
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(() => ctx.calls.storageSet.some((entry) => entry.key === "credential-death"), {
+      timeoutMs: 10_000,
+      intervalMs: 25,
+      label: "the recorded death",
+    })
+    delete process.env.FAKE_BRIDGE_SCENARIO
+    ctx.queue.push({ type: "credential.switched", data: { integrationID: "mistral-vibe" } })
+    await poll(
+      () => {
+        const latest = ctx.calls.storageSet.filter((entry) => entry.key === "credential-death").at(-1)
+        return latest !== undefined && (latest.value === undefined || latest.value["mistral-vibe"] === undefined)
+      },
+      {
+        timeoutMs: 10_000,
+        intervalMs: 25,
+        label: "the healthy probe clearing the recorded death",
+      },
+    )
+    const last = ctx.calls.storageSet.filter((entry) => entry.key === "credential-death").at(-1)
+    assert.ok(last, "the healthy probe must touch the credential-death store to clear it")
+    const cleared = last.value === undefined || last.value["mistral-vibe"] === undefined
+    assert.ok(cleared, "the account's death entry must be gone after a healthy probe")
+    assert.equal(ctx.calls.status.at(-1).status, undefined, "the healthy probe reports the authenticated state again")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
   }
 })

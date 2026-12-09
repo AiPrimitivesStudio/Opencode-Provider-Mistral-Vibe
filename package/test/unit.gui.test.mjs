@@ -7,15 +7,27 @@ import { _setLatestFetcher } from "../src/update.ts"
 // TUI part, displayed as a desktop toast with an Upgrade action. The fake
 // context stands in for the GUI plugin context (schema store + toast + links).
 
-function fakeGui({ options, state } = {}) {
+function fakeGui({ options, state, deaths } = {}) {
   const toasts = []
   const opened = []
+  const readKeys = []
   let current = state
   const context = {
     options,
     storage: {
-      store: (key, { initial }) => {
-        assert.equal(key, "update", "the gui part stores under the documented key")
+      store: (key, { initial } = {}) => {
+        readKeys.push(key)
+        if (key === "credential-death") {
+          const deathsState = deaths ?? {}
+          return {
+            get value() {
+              return deathsState
+            },
+            set() {},
+            update() {},
+          }
+        }
+        assert.equal(key, "update", "the gui part stores the update state under the documented key")
         if (current === undefined) current = { ...initial }
         return {
           get value() {
@@ -36,7 +48,7 @@ function fakeGui({ options, state } = {}) {
     system: { openExternal: (url) => opened.push(url) },
     links: { open: (link) => (opened.push(link.href), true) },
   }
-  return { context, toasts, opened, state: () => current }
+  return { context, toasts, opened, readKeys, state: () => current }
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
@@ -109,6 +121,91 @@ test("gui stays silent when the registry reports the installed version", async (
     gui.setup(context)
     await settle()
     assert.equal(toasts.length, 0, "no toast when up to date")
+  } finally {
+    _setLatestFetcher(undefined)
+  }
+})
+
+// Credential-death surfacing: the gui setup reads the shared "credential-death" store (per-account entries of { id, name, at, lastNotifiedAt }) once at setup time and toasts one desktop reauthentication toast with a Login action per never-notified death, gated by the credentialToast option (default true).
+
+const DEATH_ENTRY = { id: "mistral-vibe-work", name: "Work", at: 1700000000000 }
+const CREDENTIAL_DEATH_TITLE = 'opencode-mistral-vibe: account "Work" needs reauthentication'
+const CREDENTIAL_DEATH_MESSAGE =
+  'The Vibe credential for account "Work" is dead (Platform credential is reauthentication_required). ' +
+  'Run /opencode-mistral-vibe:accounts login Work in OpenCode to sign in again, then reconnect "Work" in /connect.'
+
+const deathToasts = (toasts) => toasts.filter((toast) => toast.title === CREDENTIAL_DEATH_TITLE)
+
+test("gui toasts one credential death with a Login action when never notified", async () => {
+  const { pluginVersion } = await import("../src/update.ts")
+  _setLatestFetcher(async () => pluginVersion())
+  try {
+    const { context, toasts, readKeys } = fakeGui({
+      options: {},
+      deaths: { "mistral-vibe-work": { ...DEATH_ENTRY } },
+    })
+    gui.setup(context)
+    await settle()
+    assert.ok(readKeys.includes("credential-death"), "setup reads the credential-death store")
+    const credentialToasts = deathToasts(toasts)
+    assert.equal(credentialToasts.length, 1, "exactly one credential-death toast")
+    assert.equal(credentialToasts[0].title, CREDENTIAL_DEATH_TITLE)
+    assert.equal(credentialToasts[0].description, CREDENTIAL_DEATH_MESSAGE)
+    const action = credentialToasts[0].actions?.find((entry) => entry.label === "Login")
+    assert.ok(action, "the toast carries a Login action")
+    assert.equal(typeof action.run, "function", "the Login action is runnable")
+  } finally {
+    _setLatestFetcher(undefined)
+  }
+})
+
+test("gui stays silent for a credential death that was already notified", async () => {
+  const { pluginVersion } = await import("../src/update.ts")
+  _setLatestFetcher(async () => pluginVersion())
+  try {
+    const { context, toasts, readKeys } = fakeGui({
+      options: {},
+      deaths: { "mistral-vibe-work": { ...DEATH_ENTRY, lastNotifiedAt: 1700000001000 } },
+    })
+    gui.setup(context)
+    await settle()
+    assert.ok(readKeys.includes("credential-death"), "setup still reads the credential-death store")
+    assert.equal(deathToasts(toasts).length, 0, "a notified death must not repeat its toast")
+  } finally {
+    _setLatestFetcher(undefined)
+  }
+})
+
+test("gui shows no credential toast when no death is recorded", async () => {
+  const { pluginVersion } = await import("../src/update.ts")
+  _setLatestFetcher(async () => pluginVersion())
+  try {
+    const { context, toasts, readKeys } = fakeGui({ options: {} })
+    gui.setup(context)
+    await settle()
+    assert.ok(readKeys.includes("credential-death"), "setup reads the credential-death store")
+    assert.equal(deathToasts(toasts).length, 0, "no toast without a recorded death")
+  } finally {
+    _setLatestFetcher(undefined)
+  }
+})
+
+test("the credentialToast option silences the gui credential-death check entirely", async () => {
+  const { pluginVersion } = await import("../src/update.ts")
+  _setLatestFetcher(async () => pluginVersion())
+  try {
+    const { context, toasts, readKeys } = fakeGui({
+      options: { credentialToast: false },
+      deaths: { "mistral-vibe-work": { ...DEATH_ENTRY } },
+    })
+    gui.setup(context)
+    await settle()
+    assert.equal(
+      readKeys.includes("credential-death"),
+      false,
+      "the option must gate the whole check, the store read included",
+    )
+    assert.equal(deathToasts(toasts).length, 0, "no credential toast when the option is off")
   } finally {
     _setLatestFetcher(undefined)
   }
