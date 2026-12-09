@@ -1,16 +1,55 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { resolveConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
+import {
+  credentialDeathMessage,
+  credentialDeathTitle,
+  markDeathNotified,
+  type CredentialDeathState,
+  type CredentialDeps,
+} from "./credential.js"
 import { checkUpdate, markNotified, pluginVersion, shouldNotify, type UpdateState } from "./update.js"
 
-// The TUI part of the plugin: the new-version toast. The check and its
-// gates live in src/update.ts (surface-agnostic); this part owns the
-// display and its own durable store. At most one toast per 30-day window
-// while an update is available, and the 'updateCheck' option silences it.
+// The TUI part of the plugin: the new-version toast and the credential-death
+// toast. The checks and their gates live in src/update.ts and src/credential.ts
+// (surface-agnostic); this part owns the display and its own durable stores.
+// At most one update toast per 30-day window while an update is available
+// (the 'updateCheck' option silences it), and exactly one toast per recorded
+// credential death (the 'credentialToast' option silences that).
+
+/** The credential-death store's shape: per-account entries keyed by account id. */
+type CredentialDeaths = Record<string, CredentialDeathState>
 
 export default Plugin.define({
   id: "opencode.mistral-vibe.tui",
   setup(context) {
     const config = resolveConfig(context.options)
+    // The credential-death surfacing, gated by its OWN option (never by
+    // updateCheck): the shared store is read once at setup and every death
+    // that was never notified toasts exactly once, then stamps its
+    // per-account gate via markDeathNotified.
+    if (config.credentialToast !== false) {
+      const [deaths, mutateDeaths] = context.storage.store<CredentialDeaths>("credential-death", {
+        initial: {},
+      })
+      const deps: CredentialDeps = {
+        read: async (accountId) => deaths[accountId],
+        write: async (accountId, state) => {
+          await mutateDeaths((draft) => {
+            if (state === undefined) delete draft[accountId]
+            else draft[accountId] = state
+          })
+        },
+      }
+      for (const [accountId, death] of Object.entries(deaths)) {
+        if (death.lastNotifiedAt !== undefined) continue
+        context.ui.toast.show({
+          title: credentialDeathTitle(death.name),
+          message: credentialDeathMessage(death.name),
+          variant: "error",
+        })
+        void markDeathNotified(deps, accountId)
+      }
+    }
     if (!config.updateCheck) return
     const [state, mutate] = context.storage.store<UpdateState>("update", { initial: { lastCheck: 0 } })
     const deps = {
