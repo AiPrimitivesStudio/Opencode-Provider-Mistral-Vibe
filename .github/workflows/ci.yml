@@ -187,7 +187,10 @@ jobs:
           INSTALL_TEST="$RUNNER_TEMP/npm-pack-route"
           mkdir -p "$INSTALL_TEST/node_modules"
           export npm_config_cache="$RUNNER_TEMP/npm-cache"
-          npm install --prefix "$INSTALL_TEST" --no-audit --no-fund "$RUNNER_TEMP/$(cat "$RUNNER_TEMP/packed-name.txt")"
+          # npm pack prints the prepack lifecycle banners BEFORE the tarball
+          # name, so only the LAST stdout line is the filename.
+          TARBALL="$(tail -n 1 "$RUNNER_TEMP/packed-name.txt" | tr -d '[:space:]')"
+          npm install --prefix "$INSTALL_TEST" --no-audit --no-fund "$RUNNER_TEMP/$TARBALL"
           installed_json="$INSTALL_TEST/node_modules/@aiprimitivesstudio/opencode-mistral-vibe/package.json"
           if [ ! -f "$installed_json" ]; then
             echo "the installed package.json was not found under the npm-pack prefix: $installed_json" >&2

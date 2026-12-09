@@ -26,7 +26,7 @@ export default Plugin.define({
       if (!shouldNotify(update, Date.now())) return
       context.ui.toast.show({
         title: "opencode-mistral-vibe update available",
-        message: `Version ${update.available} is available. Upgrade: opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@${update.available}`,
+        message: `Version ${update.available} is available. Update with: opencode plugin update. Ride the rolling latest: opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@latest`,
         variant: "info",
       })
       void markNotified(deps)

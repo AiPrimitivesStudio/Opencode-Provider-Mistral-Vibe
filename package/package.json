@@ -51,7 +51,8 @@
     "format:check": "prettier --check .",
     "coverage": "c8 --check-coverage --lines 95 --branches 90 --all --include \"src/**/*.ts\" --reporter=text --reporter=text-summary node --import ./test/loader.mjs --experimental-transform-types --test \"test/*.test.mjs\"",
     "dev": "node ../../../scripts/dev.mjs",
-    "publish:live": "node ../../../scripts/publish.mjs --live-name mistral-vibe"
+    "publish:live": "node ../../../scripts/publish.mjs --live-name mistral-vibe",
+    "prepublishOnly": "node ../scripts/npm-readme.mjs"
   },
   "peerDependencies": {
     "@opencode/plugin": "^2.2.5",

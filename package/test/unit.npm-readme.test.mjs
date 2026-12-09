@@ -85,3 +85,28 @@ test("a README without a mermaid block ships verbatim", () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test("package.json declares no prepack and builds the npm README on prepublishOnly", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+  assert.equal(pkg.scripts.prepack, undefined, "a prepack breaks the opencode github install route")
+  assert.match(
+    pkg.scripts.prepublishOnly ?? "",
+    /npm-readme\.mjs/,
+    "the npm README generator must run on every publish via prepublishOnly",
+  )
+})
+
+test("the npm README builds via prepublishOnly and the package declares no prepack", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+  // The opencode github: install route (a bun git-dependency install) runs a
+  // package's lifecycle scripts during "git dep preparation" and dies on any
+  // prepack/prepare ("Unrecognized flag" in the spawned package manager, the
+  // PR #27 CI evidence), so the package must declare NO prepack; the npm
+  // README builds instead on prepublishOnly, which only real publishes run.
+  assert.equal(pkg.scripts.prepack, undefined, "a prepack breaks the opencode github install route")
+  assert.match(
+    pkg.scripts.prepublishOnly ?? "",
+    /npm-readme\.mjs/,
+    "the npm README generator must run on every publish via prepublishOnly",
+  )
+})
