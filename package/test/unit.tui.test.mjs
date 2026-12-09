@@ -33,9 +33,10 @@ test("tui toasts once when an update is available, then stamps the notify gate",
     await new Promise((resolve) => setTimeout(resolve, 50))
     assert.equal(toasts.length, 1, "exactly one toast for an available update")
     assert.ok(toasts[0].message.includes("9.9.9"), "the toast names the new version")
+    assert.ok(toasts[0].message.includes("opencode plugin update"), "the toast carries the upgrade command")
     assert.ok(
-      toasts[0].message.includes("opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@9.9.9"),
-      "the toast carries the upgrade command",
+      toasts[0].message.includes("opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@latest"),
+      "the toast offers the rolling-latest switch",
     )
     assert.ok(state().lastNotifiedAt > 0, "the notify gate is stamped after the toast")
   } finally {

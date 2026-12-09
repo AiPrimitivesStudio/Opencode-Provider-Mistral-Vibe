@@ -52,7 +52,7 @@ export default Plugin.define({
           if (!shouldNotify(update, Date.now())) return
           ctx.toast.show({
             title: "opencode-mistral-vibe update available",
-            description: `Version ${update.available} is available. Upgrade with: opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@${update.available}`,
+            description: `Version ${update.available} is available. Update with: opencode plugin update. Ride the rolling latest: opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@latest`,
             variant: "default",
             actions: [{ label: "Upgrade", run: () => ctx.system.openExternal(RELEASES_URL) }],
           })
