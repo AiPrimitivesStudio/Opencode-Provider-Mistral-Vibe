@@ -131,6 +131,11 @@ export default Plugin.define({
     // prices the bridge fetched when it was stored) before any provider
     // registration reads apiCost().
     for (const catalog of catalogs.values()) recordCatalogPrices(catalog)
+    // The implicit default account name (the runtime's DEFAULT_ACCOUNT.name): a
+    // main account carrying it is the zero-config default and keeps its models
+    // unlabeled, preserving the v1.x single-account display. Any other name -
+    // on the main account or a named one - labels the models with it.
+    const DEFAULT_ACCOUNT_NAME = "Mistral Vibe"
     // The per-model registration mapping, shared by every account namespace
     // inside the ONE provider. `registered.id` becomes BOTH the model id and
     // the modelID opencode routes (Model.Info.default sets both); the label
@@ -170,7 +175,12 @@ export default Plugin.define({
           models.push(
             modelInfo(id, model, {
               id: namespacedModelId(account, model.id),
-              ...(account.namespace !== undefined && { label: `${model.name} (${account.name})` }),
+              // Every account that carries a name labels its models with it:
+              // named accounts via their namespace, and a custom-named main
+              // account too (only the implicit default name stays unlabeled).
+              ...((account.namespace !== undefined || account.name !== DEFAULT_ACCOUNT_NAME) && {
+                label: `${model.name} (${account.name})`,
+              }),
             }),
           )
         }
