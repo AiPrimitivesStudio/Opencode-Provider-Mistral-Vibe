@@ -94,9 +94,12 @@ export async function versionReport(current: string = pluginVersion()): Promise<
   }
   lines.push(`Latest on npm: ${latest}`)
   const available = newerVersion(current, latest)
-  if (available)
-    lines.push(`An update is available: opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@${available}`)
-  else lines.push("You are up to date.")
+  if (available) {
+    lines.push(
+      `An update is available: take it with opencode plugin update (a pinned install changes only when you edit the install spec)`,
+    )
+    lines.push("Or switch to the rolling latest: opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@latest")
+  } else lines.push("You are up to date.")
   return lines.join("\n")
 }
 

@@ -50,9 +50,10 @@ test("gui toasts with an Upgrade action when an update is available, then stamps
     assert.equal(toasts.length, 1, "exactly one toast for an available update")
     assert.ok(toasts[0].title.includes("update available"), "the toast titles the update")
     assert.ok(toasts[0].description.includes("9.9.9"), "the description names the new version")
+    assert.ok(toasts[0].description.includes("opencode plugin update"), "the description carries the upgrade command")
     assert.ok(
-      toasts[0].description.includes("opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@9.9.9"),
-      "the description carries the upgrade command",
+      toasts[0].description.includes("opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@latest"),
+      "the description offers the rolling-latest switch",
     )
     const action = toasts[0].actions?.find((entry) => entry.label === "Upgrade")
     assert.ok(action, "the toast carries an Upgrade action")

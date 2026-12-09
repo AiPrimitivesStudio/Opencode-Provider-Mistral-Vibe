@@ -132,9 +132,10 @@ test("versionReport: an available update names both versions and the upgrade com
     const report = await versionReport("0.4.0")
     assert.ok(report.includes("0.4.0"), "the installed version must be named")
     assert.ok(report.includes("0.5.0"), "the latest version must be named")
+    assert.ok(report.includes("opencode plugin update"), "the upgrade command must be included")
     assert.ok(
-      report.includes("opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@0.5.0"),
-      "the upgrade command must be included",
+      report.includes("opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@latest"),
+      "the rolling-latest switch must be offered",
     )
   } finally {
     _setLatestFetcher(undefined)
