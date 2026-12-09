@@ -85,3 +85,12 @@ test("a README without a mermaid block ships verbatim", () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test("package.json declares the prepack hook so every pack and publish builds the npm README", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+  assert.match(
+    pkg.scripts.prepack ?? "",
+    /npm-readme\.mjs/,
+    "the prepack hook must run the npm README generator on every pack and publish path",
+  )
+})
