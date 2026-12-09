@@ -110,10 +110,10 @@ Store naming, the onboarding flow and the per-account rules: [docs/reference.md]
 
 ## Documentation
 
-| Doc                                    | What is inside                                                                                                                                                                                                                                             |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Doc                                    | What is inside                                                                                                                                                                                                                                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [docs/reference.md](docs/reference.md) | Configuration (the complete options table and examples), runtime resolution, bootstrap and auto-install boundary, process behavior, multiple accounts (namespaces, credential naming, the onboarding flow, the v1.x migration table), all troubleshooting (errors, rate limits, diagnostics log) |
-| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (the single provider with account namespaces, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                          |
+| [docs/internals.md](docs/internals.md) | Architecture (models, billing, credentials flow), multi-account internals (the single provider with account namespaces, the pool, the credential contract), cost reporting, scope and limitations, development and tests                                                                         |
 
 ## License
 

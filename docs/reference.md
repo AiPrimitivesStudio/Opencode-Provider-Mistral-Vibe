@@ -30,15 +30,15 @@ All configuration lives in OpenCode's config file (`opencode.json` or `opencode.
 
 Every option is optional; this is the complete list:
 
-| Option        | Default          | What it does                                                                                                                                                                                                         |
-| ------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `python`      | discovery        | An explicit interpreter path for the bridge, used as-is                                                                                                                                                              |
-| `vibePath`    | discovery        | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`)                                                                                                                                                 |
-| `prewarm`     | `true`           | Keep one idle bridge with Vibe already imported (~0.6 s faster per request); `false` starts cold for every request                                                                                                   |
-| `uv`          | `uv` on PATH     | The `uv` binary used to create the managed runtime's venv                                                                                                                                                            |
-| `basePython`  | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present)                                                                                                                                            |
-| `autoInstall` | `true`           | Install the pinned runtime automatically when nothing compatible exists                                                                                                                                              |
-| `updateCheck` | `true`           | Check npm for plugin updates and notify when a newer version exists                                                                                                                                                  |
+| Option        | Default          | What it does                                                                                                                                                                                                                                                                  |
+| ------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `python`      | discovery        | An explicit interpreter path for the bridge, used as-is                                                                                                                                                                                                                       |
+| `vibePath`    | discovery        | Path to a `vibe` launcher (otherwise PATH, then `~/.local/bin/vibe`)                                                                                                                                                                                                          |
+| `prewarm`     | `true`           | Keep one idle bridge with Vibe already imported (~0.6 s faster per request); `false` starts cold for every request                                                                                                                                                            |
+| `uv`          | `uv` on PATH     | The `uv` binary used to create the managed runtime's venv                                                                                                                                                                                                                     |
+| `basePython`  | `py` / `python3` | The fallback Python for the managed venv (`uv` is preferred when present)                                                                                                                                                                                                     |
+| `autoInstall` | `true`           | Install the pinned runtime automatically when nothing compatible exists                                                                                                                                                                                                       |
+| `updateCheck` | `true`           | Check npm for plugin updates and notify when a newer version exists                                                                                                                                                                                                           |
 | `accounts`    | single default   | Vibe accounts: `[{ "name": "...", "main": true }]` - each named account serves its models as `<slug>/<model>` inside the one provider, and from two accounts on the `auto/` route appears (see [Multiple accounts](#multiple-accounts) and [The auto route](#the-auto-route)) |
 
 `Personal` (the `main` account) uses the original `~/.vibe` login; `Work` gets its own credential store and serves its models under its own namespace (`work/<model>`) inside the one Mistral Vibe provider. Without `accounts`, the plugin is the single-account setup against the original store. Runtime resolution, the bootstrap, the auto-install boundary and process behavior: the sections below. Naming, the onboarding flow and the per-account rules: [Multiple accounts](#multiple-accounts).
@@ -134,11 +134,11 @@ To use an account for a session, pick its labeled model in the model picker, or 
 
 One provider now holds every account as a model-id namespace, so the v1.x reference forms move:
 
-| v1.x reference                | v2.0.0 reference                |
-| ----------------------------- | ------------------------------- |
+| v1.x reference                | v2.0.0 reference                   |
+| ----------------------------- | ---------------------------------- |
 | `mistral-vibe/<model>`        | unchanged - `mistral-vibe/<model>` |
-| `mistral-vibe-<slug>/<model>` | `mistral-vibe/<slug>/<model>`   |
-| `mistral-vibe-auto/<model>`   | `mistral-vibe/auto/<model>`     |
+| `mistral-vibe-<slug>/<model>` | `mistral-vibe/<slug>/<model>`      |
+| `mistral-vibe-auto/<model>`   | `mistral-vibe/auto/<model>`        |
 
 Written references in your opencode config (the default `model`, per-agent `models`) are yours to update by hand - a namespace move is never done silently. The main account's references are the anchor: they are byte-identical in both versions, and with the merged main an accounts array that only names accounts leaves them untouched.
 
