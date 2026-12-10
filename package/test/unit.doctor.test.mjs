@@ -17,7 +17,12 @@ const { collectStatus, buildStatusMessage, probeStore, probeBackend, probeBridge
 const { LOG_POINTERS } = await import("../src/report.ts")
 const { REQUIRED_VIBE_VERSION, _setProbedVersion } = await import("@aiprimitivesstudio/mistral-vibe-runtime/runtime")
 
-const MANAGED = "C:/managed/3.1.3/Scripts/python.exe"
+// The gate line is DERIVED from the pin (never a second stale hardcode): the
+// tests assert whatever the pinned runtime says, so a pin move cannot leave
+// the display strings behind again.
+const PIN = REQUIRED_VIBE_VERSION
+const GATE = `${PIN.split(".").slice(0, 2).join(".")}.x`
+const MANAGED = `C:/managed/${PIN}/Scripts/python.exe`
 const TEST_PYTHON = "C:/runtime/Scripts/python.exe"
 
 const HEADER =
@@ -25,7 +30,7 @@ const HEADER =
 
 // The real probeVersion default resolves through runtime.ts's cache, seeded
 // here (the existing _setProbedVersion seam path) so no test spawns a probe.
-_setProbedVersion(TEST_PYTHON, "3.1.3")
+_setProbedVersion(TEST_PYTHON, PIN)
 
 const catalogRaw = (source, models) => ({
   type: "catalog",
@@ -76,23 +81,18 @@ const deps = (overrides = {}) => ({
 test("the runtime probe: the resolved interpreter, the seeded version probe and the managed state", async () => {
   const data = await collectStatus(deps())
   assert.deepEqual(data.runtime.python, { ok: true, value: TEST_PYTHON })
-  assert.deepEqual(
-    data.version,
-    { ok: true, value: "3.1.3" },
-    "the version probe runs against the resolved interpreter",
-  )
+  assert.deepEqual(data.version, { ok: true, value: PIN }, "the version probe runs against the resolved interpreter")
   assert.deepEqual(data.runtime.managed, { ok: true, value: MANAGED })
   const message = buildStatusMessage(data)
   assert.ok(message.startsWith(HEADER), `the header opens the message, got:\n${message}`)
   assert.ok(message.includes("Runtime:"))
   assert.ok(message.includes(`interpreter ${TEST_PYTHON}`))
-  assert.ok(message.includes("mistral-vibe version: 3.1.3 (compatible with the pinned 3.1.x gate)"))
+  assert.ok(message.includes(`mistral-vibe version: ${PIN} (compatible with the pinned ${GATE} gate)`))
   assert.ok(message.includes(`managed runtime: present (${MANAGED})`))
 })
 
 test("the runtime probe failure: the real resolution error renders inline and the version and backend probes name the skip reason", async () => {
-  const cause =
-    "Mistral Vibe's Python environment was not found. Install with uv tool install mistral-vibe==3.1.3, or set the 'python' option in your opencode.json plugin options."
+  const cause = `Mistral Vibe's Python environment was not found. Install with uv tool install mistral-vibe==${PIN}, or set the 'python' option in your opencode.json plugin options.`
   const message = buildStatusMessage(
     await collectStatus(
       deps({
@@ -119,11 +119,11 @@ test("the runtime probe failure: the real resolution error renders inline and th
 })
 
 // (2) the version-gate verdict
-test("the version-gate verdict: 3.1.x compatible, a foreign version INCOMPATIBLE, not installed honest, probe failure with its cause", async () => {
+test(`the version-gate verdict: ${GATE} compatible, a foreign version INCOMPATIBLE, not installed honest, probe failure with its cause`, async () => {
   const incompatible = buildStatusMessage(await collectStatus(deps({ probeVersion: async () => "3.0.9" })))
   assert.ok(
     incompatible.includes(
-      `mistral-vibe version: 3.0.9 (INCOMPATIBLE: the pinned gate accepts the 3.1.x line only, pinned ${REQUIRED_VIBE_VERSION})`,
+      `mistral-vibe version: 3.0.9 (INCOMPATIBLE: the pinned gate accepts the ${GATE} line only, pinned ${REQUIRED_VIBE_VERSION})`,
     ),
   )
   const none = buildStatusMessage(await collectStatus(deps({ probeVersion: async () => undefined })))
