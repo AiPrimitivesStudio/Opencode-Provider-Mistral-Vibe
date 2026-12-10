@@ -32,6 +32,13 @@ import {
   runtimeBase,
 } from "@aiprimitivesstudio/mistral-vibe-runtime/runtime"
 import { checkForUpdates, versionReport } from "./update.js"
+import {
+  clearDeath,
+  isCredentialDeath,
+  recordDeath,
+  type CredentialDeathState,
+  type CredentialDeps,
+} from "./credential.js"
 import { onboardLogin } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
 import { buildReportMessage, collectReport, type AccountReport, type Field } from "./report.js"
 import { buildHelpMessage } from "./help.js"
@@ -117,6 +124,23 @@ export default Plugin.define({
     const config = resolveConfig(ctx.options)
     configureProcess({ config })
     configureRuntime({ config })
+    // The shared credential-death store (key "credential-death"): per-account
+    // entries ({ id, name, at, lastNotifiedAt }) keyed by account id. The
+    // probe failures that are credential deaths record here, the healthy
+    // probes clear, and the TUI/GUI parts read it to show the reauth toast.
+    const credentialDeps: CredentialDeps = {
+      read: async (accountId) => {
+        const stored = (await ctx.storage.get("credential-death")) as Record<string, CredentialDeathState> | undefined
+        return stored?.[accountId]
+      },
+      write: async (accountId, state) => {
+        const stored =
+          ((await ctx.storage.get("credential-death")) as Record<string, CredentialDeathState> | undefined) ?? {}
+        if (state === undefined) delete stored[accountId]
+        else stored[accountId] = state
+        await ctx.storage.set("credential-death", stored)
+      },
+    }
     const abort = new AbortController()
     // Multi-account: every account is its own model namespace inside the ONE
     // provider, with its own catalog (scoped storage key), /connect card and
@@ -273,9 +297,20 @@ export default Plugin.define({
           catalogs.get(account.id)?.models.some((model) => model.authenticated)
             ? undefined
             : `Mistral Vibe is not logged in. Run ${vibeLoginHint(account)} in OpenCode - it signs in and stores the login this plugin reads - then reconnect ${account.name}.`,
-        (error: unknown) => (error instanceof Error ? error.message : "Mistral Vibe could not be checked"),
+        async (error: unknown) => {
+          const message = error instanceof Error ? error.message : "Mistral Vibe could not be checked"
+          // A credential death (the account needs re-authentication) is
+          // recorded BEFORE the needs_auth status lands, so the TUI/GUI
+          // toast surfaces the death the moment the status does.
+          if (isCredentialDeath(error)) await recordDeath(credentialDeps, account.id, account.name, Date.now())
+          return message
+        },
       )
       if (abort.signal.aborted) return
+      // A healthy probe means the credential recovered: clear any recorded
+      // death (the toast must never fire again for a dead-then-recovered
+      // credential).
+      if (problem === undefined) await clearDeath(credentialDeps, account.id)
       const catalog = catalogs.get(account.id)
       if (!catalog) return
       await ctx.storage.set(`catalog:${account.id}`, catalog)
