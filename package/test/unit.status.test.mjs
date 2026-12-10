@@ -18,6 +18,12 @@ const {
 } = await import("../src/status.ts")
 const { recordCatalogPrices, _resetPrices } = await import("../src/prices.ts")
 const { LOG_POINTERS } = await import("../src/report.ts")
+const { REQUIRED_VIBE_VERSION } = await import("@aiprimitivesstudio/mistral-vibe-runtime/runtime")
+
+// The pin and its gate line are DERIVED from the runtime (never a second stale
+// hardcode): a pin move cannot leave the display assertions behind again.
+const PIN = REQUIRED_VIBE_VERSION
+const GATE = `${PIN.split(".").slice(0, 2).join(".")}.x`
 
 const NOW = Date.parse("2026-12-03T15:00:00.000Z")
 
@@ -81,10 +87,10 @@ const deps = (overrides = {}) => ({
     autoWith({ budget: { remaining: 12.5, fetchedAt: NOW - 60_000, resetAt: NOW + 3_900_000, currency: "EUR" } }),
   auto: () => ({ namespace: "auto" }),
   python: async () => "C:/runtime/Scripts/python.exe",
-  managed: () => "C:/managed/3.1.3/Scripts/python.exe",
+  managed: () => `C:/managed/${PIN}/Scripts/python.exe`,
   prices: () => SEAM_PRICES,
   now: () => NOW,
-  probeVersion: async () => "3.1.3",
+  probeVersion: async () => PIN,
   store: async () => ({ state: "exists-readable" }),
   backend: async () => ({ ok: true }),
   bridge: async () => ({ catalog: catalogRaw("cache", THREE) }),
@@ -231,18 +237,17 @@ test("the runtime line: resolved interpreter, pinned version, managed present an
   const present = buildStatusMessage(await collectStatus(deps()))
   assert.ok(
     present.includes(
-      "Runtime: interpreter C:/runtime/Scripts/python.exe, pinned mistral-vibe 3.1.3, managed runtime: present (C:/managed/3.1.3/Scripts/python.exe)",
+      `Runtime: interpreter C:/runtime/Scripts/python.exe, pinned mistral-vibe ${PIN}, managed runtime: present (C:/managed/${PIN}/Scripts/python.exe)`,
     ),
   )
   const absent = buildStatusMessage(await collectStatus(deps({ managed: () => undefined })))
   assert.ok(
     absent.includes(
-      "Runtime: interpreter C:/runtime/Scripts/python.exe, pinned mistral-vibe 3.1.3, managed runtime: absent",
+      `Runtime: interpreter C:/runtime/Scripts/python.exe, pinned mistral-vibe ${PIN}, managed runtime: absent`,
     ),
   )
   // The real resolvePython failure wording (the Windows python() failure mode) must surface verbatim.
-  const cause =
-    "Mistral Vibe's Python environment was not found. Install with uv tool install mistral-vibe==3.1.3, or set the 'python' option in your opencode.json plugin options."
+  const cause = `Mistral Vibe's Python environment was not found. Install with uv tool install mistral-vibe==${PIN}, or set the 'python' option in your opencode.json plugin options.`
   const failed = buildStatusMessage(
     await collectStatus(
       deps({
@@ -255,7 +260,7 @@ test("the runtime line: resolved interpreter, pinned version, managed present an
   )
   assert.ok(
     failed.includes(
-      `Runtime: interpreter unknown (real cause: ${cause}), pinned mistral-vibe 3.1.3, managed runtime: absent`,
+      `Runtime: interpreter unknown (real cause: ${cause}), pinned mistral-vibe ${PIN}, managed runtime: absent`,
     ),
     `the resolution failure must render inline, got:\n${failed}`,
   )
@@ -271,7 +276,7 @@ test("the health sections follow the runtime line in the fixed probe order, ever
     "Catalog sources:",
     "Runtime: interpreter C:/runtime/Scripts/python.exe",
     "Version gate:",
-    "mistral-vibe version: 3.1.3 (compatible with the pinned 3.1.x gate)",
+    `mistral-vibe version: ${PIN} (compatible with the pinned ${GATE} gate)`,
     "Credential stores (existence and JSON readability only - the content is never read or shown):",
     `Mistral Vibe (mistral-vibe, main): store ${join(homedir(), ".vibe", "file_keyring.json")} exists-readable`,
     "Keyring backend (module import only - no store is opened):",
@@ -414,7 +419,7 @@ test("never-mask: a string throw, a parse failure, a missing catalog and a price
   )
   assert.ok(
     managedFail.includes(
-      "Runtime: interpreter C:/runtime/Scripts/python.exe, pinned mistral-vibe 3.1.3, managed runtime: unknown (real cause: managed exploded)",
+      `Runtime: interpreter C:/runtime/Scripts/python.exe, pinned mistral-vibe ${PIN}, managed runtime: unknown (real cause: managed exploded)`,
     ),
   )
 })
