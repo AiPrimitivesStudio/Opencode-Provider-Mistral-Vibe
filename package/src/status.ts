@@ -528,13 +528,18 @@ const renderRuntime = (runtime: StatusRuntime): string => {
 // status message): each renders its state with its REAL cause - never masked,
 // never thrown ---
 
+// The gate line is DERIVED from the pinned runtime version (the same
+// derivation the runtime's own gate uses) - never a second stale hardcode that
+// a pin move could leave behind.
+const GATE_LINE = `${REQUIRED_VIBE_VERSION.split(".").slice(0, 2).join(".")}.x`
+
 const renderVersionGate = (version: Field<string | undefined>): string => {
   if (!version.ok) return `mistral-vibe version: unknown (real cause: ${version.cause})`
   if (version.value === undefined)
     return `mistral-vibe version: not installed (the pinned runtime is ${REQUIRED_VIBE_VERSION})`
   return isCompatible(version.value)
-    ? `mistral-vibe version: ${version.value} (compatible with the pinned 3.1.x gate)`
-    : `mistral-vibe version: ${version.value} (INCOMPATIBLE: the pinned gate accepts the 3.1.x line only, pinned ${REQUIRED_VIBE_VERSION})`
+    ? `mistral-vibe version: ${version.value} (compatible with the pinned ${GATE_LINE} gate)`
+    : `mistral-vibe version: ${version.value} (INCOMPATIBLE: the pinned gate accepts the ${GATE_LINE} line only, pinned ${REQUIRED_VIBE_VERSION})`
 }
 
 const renderStoreProbe = (probe: Field<StoreProbe>): string => {
