@@ -20,6 +20,12 @@ configure({
 
 const plugin = (await import("../src/index.ts")).default
 const { autoState, recordBudget, resetAutoState } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
+const { REQUIRED_VIBE_VERSION } = await import("@aiprimitivesstudio/mistral-vibe-runtime/runtime")
+
+// The pin and its gate line are DERIVED from the runtime (never a second stale
+// hardcode): a pin move cannot leave the rendered assertions behind again.
+const PIN = REQUIRED_VIBE_VERSION
+const GATE = `${PIN.split(".").slice(0, 2).join(".")}.x`
 
 function mockContext({ workspaceID, saved, connection, options, projectDirectory } = {}) {
   const calls = {
@@ -1327,7 +1333,7 @@ test("the status command steers exactly ONE message from the seeded in-memory st
       rateLimitWindowStart: NOW - 60_000,
     }),
     now: () => NOW,
-    probeVersion: async () => "3.1.3",
+    probeVersion: async () => PIN,
     store: async () => ({ state: "exists-readable" }),
     backend: async () => ({ ok: true }),
     bridge: async () => ({
@@ -1381,11 +1387,11 @@ test("the status command steers exactly ONE message from the seeded in-memory st
       "the stored catalog feeds the catalog source",
     )
     assert.ok(
-      steered.text.includes(", pinned mistral-vibe 3.1.3, managed runtime: "),
+      steered.text.includes(`, pinned mistral-vibe ${PIN}, managed runtime: `),
       "the runtime line renders the pinned version",
     )
     assert.ok(
-      steered.text.includes("Version gate:\nmistral-vibe version: 3.1.3 (compatible with the pinned 3.1.x gate)"),
+      steered.text.includes(`Version gate:\nmistral-vibe version: ${PIN} (compatible with the pinned ${GATE} gate)`),
       "the version-vs-pin health verdict renders under the runtime line",
     )
     assert.ok(
