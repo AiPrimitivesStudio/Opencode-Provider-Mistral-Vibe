@@ -61,7 +61,7 @@
   },
   "dependencies": {
     "@ai-sdk/provider": "4.0.39",
-    "@aiprimitivesstudio/mistral-vibe-runtime": "^2.0.0",
+    "@aiprimitivesstudio/mistral-vibe-runtime": "^2.0.3",
     "@opencode/plugin": "^2.2.5",
     "zod": "4.6.7"
   },
