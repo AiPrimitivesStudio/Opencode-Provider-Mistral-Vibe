@@ -36,7 +36,7 @@ export const COMMAND_SUMMARY: readonly CommandSummaryEntry[] = [
   { name: "refresh", args: "", description: "on-demand catalog and budget refresh" },
   {
     name: "accounts",
-    args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new> | login <name>",
+    args: "add <name> [--copy-login] | remove <name> [--delete-credentials] | rename <old> <new> | login <name>",
     description: "add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)",
   },
 ]
@@ -53,7 +53,7 @@ export const OPTIONS_SUMMARY: readonly OptionSummaryEntry[] = [
   {
     name: "accounts",
     description:
-      "the Mistral Vibe accounts; each named account serves its models as <slug>/<model> inside the single provider and 2+ accounts derive the auto/ route; leaving it unset uses the single default account",
+      "the Mistral Vibe accounts; each named account serves its models as <slug>/<model> inside the single provider and 2+ accounts derive the auto/ route; leaving it unset or empty means the plugin serves no accounts until one is added",
   },
 ]
 

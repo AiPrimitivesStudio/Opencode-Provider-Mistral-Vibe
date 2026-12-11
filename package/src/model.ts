@@ -12,6 +12,19 @@ import type { Event } from "@aiprimitivesstudio/mistral-vibe-runtime/protocol"
 export const ID = "mistral-vibe"
 export const PACKAGE = "@opencode/vibe-agent"
 
+/**
+ * The bridge executor seam: run() takes the serving account as a REQUIRED
+ * fourth argument (all-named), so the seam is the account-BOUND run shape -
+ * the caller's closure (src/index.ts routes each model reference to its
+ * account's bridge) supplies the account, which makes a no-account executor
+ * unrepresentable at every construction site.
+ */
+export type BridgeExecute = (
+  request: object,
+  emit: (event: Event) => void,
+  signal: AbortSignal,
+) => ReturnType<typeof run>
+
 export class VibeModel implements LanguageModelV3 {
   readonly specificationVersion = "v3"
   readonly provider = ID
@@ -19,7 +32,7 @@ export class VibeModel implements LanguageModelV3 {
 
   constructor(
     readonly modelId: string,
-    readonly execute: typeof run = run,
+    readonly execute: BridgeExecute,
   ) {}
 
   async doGenerate(options: LanguageModelV3CallOptions): Promise<LanguageModelV3GenerateResult> {
