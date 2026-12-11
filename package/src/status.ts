@@ -2,7 +2,6 @@ import { spawn } from "node:child_process"
 import { readFile, stat } from "node:fs/promises"
 import type { Account, ResolvedConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 import { autoState as readAutoState, type AutoAccountState } from "@aiprimitivesstudio/mistral-vibe-runtime/auto"
-import { originalStorePath } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
 import { environment, run } from "@aiprimitivesstudio/mistral-vibe-runtime/process"
 import {
   REQUIRED_VIBE_VERSION,
@@ -51,7 +50,6 @@ export interface CatalogState {
 export interface StatusAccount {
   name: string
   id: string
-  main: boolean
   connected: Field<boolean>
   catalog: Field<CatalogState>
   auto: Field<Readonly<AutoAccountState>>
@@ -74,7 +72,6 @@ export type StoreProbe =
 export interface StoreSection {
   name: string
   id: string
-  main: boolean
   path: string
   probe: Field<StoreProbe>
 }
@@ -86,7 +83,6 @@ export type BackendProbe = { ok: true } | { ok: false; cause: string }
 export interface BridgeSection {
   name: string
   id: string
-  main: boolean
   probe: Field<CatalogState>
 }
 
@@ -157,8 +153,14 @@ export interface StatusDeps {
   probeVersion?: (python: string) => Promise<string | undefined>
   /** One store's health check. Production default: probeStore. */
   store?: (path: string) => Promise<StoreProbe>
-  /** The backend import probe. Production default: probeBackend. */
-  backend?: (python: string) => Promise<BackendProbe>
+  /**
+   * The backend import probe, run under ONE account's bridge environment.
+   * ALL-NAMED: environment(account) is required, so the probe takes the
+   * account whose environment the bridge runs in - with no accounts there is
+   * no bridge environment and the probe reports that instead of running.
+   * Production default: probeBackend.
+   */
+  backend?: (python: string, account: Account) => Promise<BackendProbe>
   /** One account's zero-spend bridge probe. Production default: probeBridge. */
   bridge?: (account: Account) => Promise<{ catalog: CatalogType | undefined }>
   /** The diagnostics log's stat. Production default: probeLog. */
@@ -251,16 +253,17 @@ export const probeStore = async (path: string): Promise<StoreProbe> => {
 
 /**
  * The keyring-backend import probe: spawn the resolved python with
- * `import vibe_file_keyring` under the plugin's bridge environment (the
- * environment() trio - the backend ships in the plugin's own src directory, so
- * a loadable probe proves the PYTHONPATH rode along). Zero store access: the
- * probe imports the module, nothing else.
+ * `import vibe_file_keyring` under ONE account's bridge environment - the
+ * environment(account) trio (the backend ships in the plugin's own src
+ * directory, so a loadable probe proves the PYTHONPATH rode along). Zero store
+ * access: the probe imports the module, nothing else. With no account there
+ * is no bridge environment, so the caller must pass the account it runs for.
  */
-export const probeBackend = (python: string): Promise<BackendProbe> =>
+export const probeBackend = (python: string, account: Account): Promise<BackendProbe> =>
   new Promise((resolve) => {
     const child = spawn(python, ["-c", "import vibe_file_keyring"], {
       windowsHide: true,
-      env: JSON.parse(environment()) as NodeJS.ProcessEnv,
+      env: JSON.parse(environment(account)) as NodeJS.ProcessEnv,
     })
     let stderr = ""
     child.stderr?.on("data", (chunk) => (stderr += chunk))
@@ -377,7 +380,6 @@ export async function collectStatus(deps: StatusDeps = {}): Promise<StatusData> 
           accounts.value.map(async (account) => ({
             name: account.name,
             id: account.id,
-            main: account.main,
             connected: await captureAsync(async () => (await merged.connection(account.id)) !== undefined),
             catalog: await readCatalogState(merged.catalog, account.id),
             auto: capture(() => merged.autoState(account.id)),
@@ -393,7 +395,11 @@ export async function collectStatus(deps: StatusDeps = {}): Promise<StatusData> 
   // The store and bridge probes derive their targets from the SAME accounts
   // read the snapshot used: no accounts, no probes (the sections render the
   // real cause instead - and nothing spawns).
-  const storePath = (account: Account) => account.credentials ?? originalStorePath()
+  // The store and bridge probes derive their targets from the SAME accounts
+  // read the snapshot used: no accounts, no probes (the sections render the
+  // real cause instead - and nothing spawns). ALL-NAMED: every account probes
+  // its OWN credential store, read straight off account.credentials.
+  const storePath = (account: Account) => account.credentials
   const stores: Field<StoreSection[]> = accounts.ok
     ? {
         ok: true,
@@ -401,16 +407,23 @@ export async function collectStatus(deps: StatusDeps = {}): Promise<StatusData> 
           accounts.value.map(async (account) => ({
             name: account.name,
             id: account.id,
-            main: account.main,
             path: storePath(account),
             probe: await captureAsync(() => merged.store(storePath(account))),
           })),
         ),
       }
     : { ok: false, cause: accounts.cause }
-  const backend: Field<BackendProbe> = python.ok
-    ? await captureAsync(() => merged.backend(python.value))
-    : { ok: false as const, cause: notProbed(python.cause) }
+  // The backend probe runs under ONE account's bridge environment
+  // (environment(account) is required, all-named): the first account's. When
+  // the accounts read failed or no accounts are configured there is no bridge
+  // environment to probe - the section renders the real skip reason instead
+  // of masking it behind an unrelated error.
+  const backend: Field<BackendProbe> = await (async () => {
+    if (!python.ok) return { ok: false as const, cause: notProbed(python.cause) }
+    if (!accounts.ok) return { ok: false as const, cause: `not probed (the accounts read failed: ${accounts.cause})` }
+    if (accounts.value.length === 0) return { ok: false as const, cause: "not probed (0 accounts configured)" }
+    return captureAsync(() => merged.backend(python.value, accounts.value[0]))
+  })()
   const bridges: Field<BridgeSection[]> = accounts.ok
     ? {
         ok: true,
@@ -418,7 +431,6 @@ export async function collectStatus(deps: StatusDeps = {}): Promise<StatusData> 
           accounts.value.map(async (account) => ({
             name: account.name,
             id: account.id,
-            main: account.main,
             probe: await captureAsync(async () => {
               const { catalog } = await merged.bridge(account)
               if (!catalog) throw new Error("the probe completed but emitted no catalog")
@@ -499,7 +511,7 @@ const renderStatusAccount = (account: StatusAccount, now: number): string[] => {
       : "not connected"
     : `connection status unavailable (real cause: ${account.connected.cause})`
   return [
-    `Account "${account.name}" (${account.id}${account.main ? ", main" : ""}): ${state}`,
+    `Account "${account.name}" (${account.id}): ${state}`,
     `  Models: ${renderModelsCount(account.catalog)}`,
     `  Budget: ${renderBudget(account.auto, now)}`,
     `  429 cooldown: ${renderCooldown(account.auto, now)}`,
@@ -557,7 +569,7 @@ const renderStoreProbe = (probe: Field<StoreProbe>): string => {
 }
 
 const renderStoreSection = (section: StoreSection): string =>
-  `${section.name} (${section.id}${section.main ? ", main" : ""}): store ${section.path} ${renderStoreProbe(section.probe)}`
+  `${section.name} (${section.id}): store ${section.path} ${renderStoreProbe(section.probe)}`
 
 const renderBridgeProbe = (probe: Field<CatalogState>): string =>
   probe.ok
@@ -576,6 +588,10 @@ const renderLog = (log: Field<LogProbe>): string => {
   return `${LOG_POINTERS.path}: present, ${log.value.size} bytes ${capNote}`
 }
 
+// The clear zero-state line: absent or empty accounts is a valid, visible
+// state - it never hides behind a default account, it says what to do next.
+const EMPTY_ACCOUNTS_LINE = "Accounts: 0 accounts configured - add one with /opencode-mistral-vibe:accounts add <name>"
+
 /** Assembles the ONE status message: header, accounts, catalog sources, runtime line, the five health sections, footer. */
 export function buildStatusMessage(data: StatusData): string {
   const lines: string[] = [HEADER, ""]
@@ -583,8 +599,8 @@ export function buildStatusMessage(data: StatusData): string {
     lines.push(`Accounts: unavailable (real cause: ${data.accounts.cause})`)
     lines.push(`Catalog sources: unavailable (real cause: ${data.accounts.cause})`)
   } else if (data.accounts.value.length === 0) {
-    lines.push("Accounts: no accounts are configured")
-    lines.push("Catalog sources: no accounts are configured")
+    lines.push(EMPTY_ACCOUNTS_LINE)
+    lines.push("Catalog sources: none (0 accounts configured)")
   } else {
     lines.push("Accounts:", ...data.accounts.value.map((account) => renderStatusAccount(account, data.now)).flat())
     lines.push("")
@@ -671,7 +687,8 @@ const renderRefreshAccount = (account: RefreshAccount): string => {
 export function buildRefreshMessage(data: RefreshData): string {
   const lines: string[] = [REFRESH_HEADER, ""]
   if (!data.accounts.ok) lines.push(`Accounts: unavailable (real cause: ${data.accounts.cause})`)
-  else if (data.accounts.value.length === 0) lines.push("Accounts: no accounts are configured")
+  else if (data.accounts.value.length === 0)
+    lines.push("Accounts: 0 accounts configured - add one with /opencode-mistral-vibe:accounts add <name>")
   else lines.push(...data.accounts.value.map(renderRefreshAccount))
   lines.push("")
   lines.push(
@@ -728,7 +745,8 @@ const renderModelsAccount = (account: ModelsAccount, prices: Field<Record<string
 export function buildModelsMessage(data: ModelsData): string {
   const lines: string[] = [MODELS_HEADER, ""]
   if (!data.accounts.ok) lines.push(`Accounts: unavailable (real cause: ${data.accounts.cause})`)
-  else if (data.accounts.value.length === 0) lines.push("Accounts: no accounts are configured")
+  else if (data.accounts.value.length === 0)
+    lines.push("Accounts: 0 accounts configured - add one with /opencode-mistral-vibe:accounts add <name>")
   else lines.push(...data.accounts.value.map((account) => renderModelsAccount(account, data.prices)).flat())
   lines.push("")
   lines.push(MODELS_FOOTER)

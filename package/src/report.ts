@@ -28,7 +28,6 @@ export interface ReportPlatformInfo {
 export interface AccountReport {
   name: string
   id: string
-  main: boolean
   connected: Field<boolean>
   authenticated: Field<boolean>
   note?: string

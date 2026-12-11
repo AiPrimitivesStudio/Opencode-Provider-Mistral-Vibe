@@ -16,6 +16,7 @@ import {
   buildRenameInstruction,
   parseAccountsArg,
   validateRename,
+  type CopyLoginOutcome,
 } from "./configux.js"
 import { Catalog, type Event } from "@aiprimitivesstudio/mistral-vibe-runtime/protocol"
 import {
@@ -39,7 +40,7 @@ import {
   type CredentialDeathState,
   type CredentialDeps,
 } from "./credential.js"
-import { onboardLogin } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
+import { copyOriginalStoreOnce, onboardLogin } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
 import { buildReportMessage, collectReport, type AccountReport, type Field } from "./report.js"
 import { buildHelpMessage } from "./help.js"
 import {
@@ -155,11 +156,6 @@ export default Plugin.define({
     // prices the bridge fetched when it was stored) before any provider
     // registration reads apiCost().
     for (const catalog of catalogs.values()) recordCatalogPrices(catalog)
-    // The implicit default account name (the runtime's DEFAULT_ACCOUNT.name): a
-    // main account carrying it is the zero-config default and keeps its models
-    // unlabeled, preserving the v1.x single-account display. Any other name -
-    // on the main account or a named one - labels the models with it.
-    const DEFAULT_ACCOUNT_NAME = "Mistral Vibe"
     // The per-model registration mapping, shared by every account namespace
     // inside the ONE provider. `registered.id` becomes BOTH the model id and
     // the modelID opencode routes (Model.Info.default sets both); the label
@@ -185,11 +181,11 @@ export default Plugin.define({
     })
     await ctx.provider.transform((editor) => {
       // ONE provider (the settled v2.0.0 design): accounts live inside it as
-      // model-id namespaces - the main account UNPREFIXED (byte-identical to
-      // the v1.x ids), each named account under `<slug>/<model>`, the derived
-      // auto route under `auto/<model>`. opencode splits a model reference at
-      // the FIRST slash (the provider boundary), so these are ordinary model
-      // ids of this one provider; the single hook below parses them back.
+      // model-id namespaces - every account under `<slug>/<model>` (all-named:
+      // no account is ever unprefixed), the derived auto route under
+      // `auto/<model>`. opencode splits a model reference at the FIRST slash
+      // (the provider boundary), so these are ordinary model ids of this one
+      // provider; the single hook below parses them back.
       const id = Provider.ID.make("mistral-vibe")
       const models: ReturnType<typeof modelInfo>[] = []
       for (const account of config.accounts) {
@@ -199,12 +195,9 @@ export default Plugin.define({
           models.push(
             modelInfo(id, model, {
               id: namespacedModelId(account, model.id),
-              // Every account that carries a name labels its models with it:
-              // named accounts via their namespace, and a custom-named main
-              // account too (only the implicit default name stays unlabeled).
-              ...((account.namespace !== undefined || account.name !== DEFAULT_ACCOUNT_NAME) && {
-                label: `${model.name} (${account.name})`,
-              }),
+              // Every account labels its models with its name: no account is
+              // special, so there is no unlabeled case anywhere.
+              label: `${model.name} (${account.name})`,
             }),
           )
         }
@@ -250,9 +243,8 @@ export default Plugin.define({
     // (2+ resolved accounts); the single hook reads it through this binding.
     let autoRouter: ReturnType<typeof createAutoRouter> | undefined
     // ONE sdk hook scoped to the single provider: the incoming model id
-    // parses into the account that serves it (the main account unprefixed, a
-    // named account under its namespace, the auto route under "auto/") and
-    // VibeModel gets the RAW catalog id with the executor bound to the
+    // parses into the account that serves it (every account under its own
+    // namespace, the auto route under "auto/") and VibeModel gets the RAW catalog id with the executor bound to the
     // routed account's bridge (the same seam the tests use). Nothing below
     // this hook - bridge, model, prices, efforts - ever sees a namespaced
     // id.
@@ -340,13 +332,14 @@ export default Plugin.define({
       )
       return attempt
     }
-    // The guided login's launch + confirmations - the accounts command's ONE
-    // action (its login verb, and its add verb which launches the sign-in for
-    // the derived draft account). onboardLogin launches the SHIPPED HEADLESS
-    // OIDC driver with the file-keyring environment, relays the driver's
-    // AUTH_URL the moment it is reported, polls until the account's store
-    // changed, and never touches anything else; every outcome confirms in the
-    // session, with the driver's real captured output on failure.
+    // The guided login's launch + confirmations - the accounts command's one
+    // action besides the --copy-login original-store copy (the login verb, and
+    // the add verb which launches the sign-in for the derived draft account).
+    // onboardLogin launches the SHIPPED HEADLESS OIDC driver with the
+    // file-keyring environment, relays the driver's AUTH_URL the moment it is
+    // reported, polls until the account's store changed, and never touches
+    // anything else; every outcome confirms in the session, with the driver's
+    // real captured output on failure.
     const confirmLogin = (account: Account, steer: (text: string) => Promise<unknown>) => {
       void onboardLogin(account, {
         // The driver reports its authorization URL within seconds: relay it
@@ -361,25 +354,20 @@ export default Plugin.define({
         async (result) => {
           if (result.status === "completed") {
             await steer(
-              account.main
-                ? `Main account "${account.name}" logged in. Reconnect it in /connect.`
-                : `Account "${account.name}" added - its credential is at ${account.credentials}. ` +
-                    `Reconnect "${account.name}" in /connect to load its models.`,
+              `Account "${account.name}" added - its credential is at ${account.credentials}. ` +
+                `Reconnect "${account.name}" in /connect to load its models.`,
             )
             await refresh(account)
           } else {
             await steer(
-              account.main
-                ? `Timed out waiting for the login for "${account.name}". Nothing was changed. ` +
-                    `Run /opencode-mistral-vibe:accounts login ${account.name} again when ready.`
-                : `Timed out waiting for the login for "${account.name}". Nothing was changed - your current login was never touched. ` +
-                    `Run /opencode-mistral-vibe:accounts login ${account.name} again when ready.`,
+              `Timed out waiting for the login for "${account.name}". Nothing was changed - your current login was never touched. ` +
+                `Run /opencode-mistral-vibe:accounts login ${account.name} again when ready.`,
             )
           }
         },
         (error: unknown) => {
           void steer(
-            `${account.main ? "The login" : "The onboarding"} for "${account.name}" failed: ${
+            `The onboarding for "${account.name}" failed: ${
               error instanceof Error ? error.message : String(error)
             }. Nothing was changed.`,
           )
@@ -569,7 +557,6 @@ export default Plugin.define({
               config.accounts.map(async (account) => ({
                 name: account.name,
                 id: account.id,
-                main: account.main,
                 connected: await captureField(
                   async () => (await ctx.integration.connection.active(account.id)) !== undefined,
                 ),
@@ -714,12 +701,13 @@ export default Plugin.define({
             const names = config.accounts.map((account) => account.name)
             if (parsed.verb === "usage") {
               message =
-                `Usage: /opencode-mistral-vibe:accounts add <name> | remove <name> [--delete-credentials] | rename <old> <new> | login <name>. ` +
+                `Usage: /opencode-mistral-vibe:accounts add <name> [--copy-login] | remove <name> [--delete-credentials] | rename <old> <new> | login <name>. ` +
                 `Configured accounts: ${names.join(", ")}.`
             } else if (parsed.verb === "add") {
               // The D3 idempotent path lives in the builder: an already
               // configured name (matched case-insensitively or by account id,
-              // the command's own pattern) steers the no-edit login pointer.
+              // the command's own pattern) steers the no-edit login pointer -
+              // and never runs the --copy-login copy.
               const existing = config.accounts.find(
                 (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
               )
@@ -728,14 +716,30 @@ export default Plugin.define({
               } else {
                 const validated = validateNewAccountName(parsed.name, config.accounts)
                 if (validated.ok) {
-                  message = buildAddInstruction(validated.draft, config.accounts)
+                  // --copy-login (never automatic): the one-time original-store
+                  // copy runs BEFORE the guided sign-in - the plugin's only
+                  // other action - and its REAL outcome (or the caught fs
+                  // error's cause, never masked) rides the steer. Without the
+                  // flag no copy code runs at all.
+                  let copyOutcome: CopyLoginOutcome | undefined
+                  if (parsed.copyLogin) {
+                    try {
+                      copyOutcome = await copyOriginalStoreOnce(validated.draft.credentials)
+                    } catch (error) {
+                      copyOutcome = {
+                        status: "error",
+                        cause: error instanceof Error ? error.message : String(error),
+                      }
+                    }
+                  }
+                  message = buildAddInstruction(validated.draft, config.accounts, { copyOutcome })
                   // The ad-hoc account derived from the name: onboardLogin
                   // needs no config entry (the store path derives from the
                   // name), so the guided sign-in launches NOW and the account
                   // appears in /connect already logged in once the config
-                  // reloads. A command-created account is never the main one,
-                  // so its namespace is its slug.
-                  confirmLogin({ ...validated.draft, main: false, namespace: accountSlug(validated.draft.name) }, steer)
+                  // reloads. The derived draft folds in the slug namespace,
+                  // completing the all-named Account shape.
+                  confirmLogin({ ...validated.draft, namespace: accountSlug(validated.draft.name) }, steer)
                 } else {
                   message = `The account cannot be added: ${validated.cause}`
                 }
@@ -752,24 +756,36 @@ export default Plugin.define({
                     })
             } else if (parsed.verb === "login") {
               // The former standalone login command, as a verb: the same
-              // case-insensitive lookup by name or account id, the same
-              // main/named steers, the same guided sign-in launch below.
-              const account = config.accounts.find(
-                (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
-              )
-              if (account === undefined) {
+              // case-insensitive lookup by name or account id, the same guided
+              // sign-in launch below. The WHOLE tail is the name here
+              // (multi-word names are one name), so the add-only --copy-login
+              // flag would otherwise be read as part of a name - it is
+              // rejected with its own usage message instead.
+              if (parsed.name.includes("--copy-login")) {
                 message =
-                  `Account "${parsed.name}" is not configured. Creating it means: the agent sets the \`accounts\` array of the opencode-mistral-vibe plugin options in your opencode config ` +
-                  "(you approve the edit under OpenCode's permission gate), and the guided browser sign-in follows. " +
-                  `Accept by running: /opencode-mistral-vibe:accounts add ${parsed.name} - it performs both. ` +
-                  "Reject by doing nothing - nothing has been changed."
+                  `The --copy-login flag belongs to the add verb: /opencode-mistral-vibe:accounts add <name> [--copy-login] ` +
+                  `(it copies the original store's login into the new account's own store before the guided sign-in). ` +
+                  `The login verb signs in fresh into the configured account's own store: /opencode-mistral-vibe:accounts login <name>.`
               } else {
-                message = account.main
-                  ? `"${account.name}" is the main account. Running /opencode-mistral-vibe:accounts login ${account.name} will open the browser to sign in and store the login in the original ~/.vibe store (on Windows the plugin runs the sign-in headlessly with the file-keyring environment it needs - a bare vibe --setup in a terminal fails: mistral-vibe#841).`
-                  : `Adding "${account.name}". The browser is opening - sign in as the OTHER account. ` +
+                const account = config.accounts.find(
+                  (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
+                )
+                if (account === undefined) {
+                  message =
+                    `Account "${parsed.name}" is not configured. Creating it means: the agent sets the \`accounts\` array of the opencode-mistral-vibe plugin options in your opencode config ` +
+                    "(you approve the edit under OpenCode's permission gate), and the guided browser sign-in follows. " +
+                    `Accept by running: /opencode-mistral-vibe:accounts add ${parsed.name} - it performs both. ` +
+                    "Reject by doing nothing - nothing has been changed."
+                } else {
+                  // ALL-NAMED: one uniform wording for every account - the
+                  // login is written DIRECTLY to the account's own credential
+                  // store, never the original one.
+                  message =
+                    `Adding "${account.name}". The browser is opening - sign in as the OTHER account. ` +
                     `The login is written DIRECTLY to ${account.credentials}: your current login is not touched ` +
                     `(no backup, no restore). Waiting up to 10 minutes - I will confirm here when the account is added.`
-                confirmLogin(account, steer)
+                  confirmLogin(account, steer)
+                }
               }
             } else {
               const validated = validateRename(parsed.oldName, parsed.newName, config.accounts)
