@@ -29,7 +29,7 @@ test("COMMAND_SUMMARY lists exactly the seven live commands; OPTIONS_SUMMARY exa
     { name: "refresh", args: "", description: "on-demand catalog and budget refresh" },
     {
       name: "accounts",
-      args: "add <name> | remove <name> [--delete-credentials] | rename <old> <new> | login <name>",
+      args: "add <name> [--copy-login] | remove <name> [--delete-credentials] | rename <old> <new> | login <name>",
       description: "add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)",
     },
   ])
@@ -164,4 +164,20 @@ test("_setHelpDeps(undefined) restores the production defaults", () => {
     /^opencode-mistral-vibe help - installed version \d+\.\d+\.\d+$/,
     "the production default reads the real package version",
   )
+})
+
+// (8) the accounts option summary is all-named (the design's wording): unset or
+// empty accounts means the plugin serves no accounts until one is added; the
+// "single default account" wording is gone; the <slug>/<model> promise stays.
+test("the accounts option summary: all-named wording, no single-default-account, the slug/model promise stays", () => {
+  const accounts = OPTIONS_SUMMARY.find((option) => option.name === "accounts")
+  assert.ok(accounts, "the accounts option is listed")
+  assert.ok(
+    accounts.description.includes("serves no accounts until one is added"),
+    `the empty-accounts wording must be present, got: ${accounts.description}`,
+  )
+  assert.ok(accounts.description.includes("<slug>/<model>"), "the <slug>/<model> promise stays")
+  assert.ok(!accounts.description.includes("single default account"), "the single-default-account wording is gone")
+  const message = buildHelpMessage({ version: () => "1.2.3" })
+  assert.ok(!message.includes("single default account"), "the rendered help never mentions a single default account")
 })

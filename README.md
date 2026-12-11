@@ -25,17 +25,17 @@ opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#ma
 
 `@latest` rides the newest release, and opencode's update check (about every 24 hours) takes new versions on its own; a pinned version never moves on its own - it changes only when you edit the install spec (see [Pinning a version](#pinning-a-version)).
 
-### 2. Sign in
+### 2. Add an account and sign in
 
-Run inside OpenCode:
+Every account is a named account with its own credential store. Run inside OpenCode:
 
 ```text
-/opencode-mistral-vibe:accounts login Mistral Vibe
+/opencode-mistral-vibe:accounts add Personal
 ```
 
-A browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform; on Windows it is the only path that can store the login the plugin reads ([why](docs/reference.md#manual-login)).
+The agent adds the config entry and the guided sign-in launches: a browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform. To sign in to a configured account again: `/opencode-mistral-vibe:accounts login Personal`. Already signed in with the `vibe` CLI on this machine? Add the account with `--copy-login` to copy that existing login into the new account's own store before the sign-in - the original store is only ever read, never modified.
 
-Upgrading from an earlier version of this plugin? Your existing login keeps working and your main-account model references are unchanged - namespaced references moved, see the [migration table](docs/reference.md#migrating-from-v1x).
+Upgrading from an earlier version of this plugin? Every account is now a named account with its own credential store: the plugin no longer reads the original `~/.vibe` login, so sign in fresh into each account's own store (`accounts add <name> --copy-login` copies the existing login over once), and every unprefixed model reference moves - `mistral-vibe/<model>` becomes `mistral-vibe/<slug>/<model>`; see the [migration table](docs/reference.md#migrating-from-v1x).
 
 ### 3. Pick a model and go
 
@@ -84,18 +84,12 @@ All configuration lives in your OpenCode config file (`opencode.json` or `openco
 
 One provider, several Vibe accounts:
 
-- The `main` account keeps the original `~/.vibe` login and its unprefixed model ids; a named account serves its models as `<slug>/<model>` (for example `work/mistral-medium-3.5`), with its own card in `/connect`, billed to its own plan. Adding an account never changes an existing model reference.
+- Every account is a named account with its own credential store (`~/.vibe/file_keyring.<slug>.json`) and serves its models as `<slug>/<model>` (for example `work/mistral-medium-3.5`), with its own card in `/connect`, billed to its own plan. Adding an account never changes an existing account's model references.
 - Onboard, remove, rename or sign in again with `/opencode-mistral-vibe:accounts add|remove|rename|login` - adding launches the guided sign-in.
 - From two accounts on, the `auto/` route appears: every account's authenticated models listed once as `auto/<model>`, the serving account picked per request by remaining budget and rate-limit headroom ([details](docs/reference.md#the-auto-route)).
 - Moving from v1.x? Every account now lives inside the one provider as a namespace: the [migration table](docs/reference.md#migrating-from-v1x) maps every reference form.
 
 Store naming, the onboarding flow and the per-account rules: [docs/reference.md](docs/reference.md#multiple-accounts).
-
-## Windows: the OIDC browser-login fix
-
-- On Windows the stock Vibe OIDC browser login cannot store its credential: Credential Manager rejects the token blob ([mistral-vibe#841](https://github.com/mistralai/mistral-vibe/issues/841)).
-- This plugin ships the fix, and `/opencode-mistral-vibe:accounts login <account>` is the working login path on Windows.
-- A login stored any other way (an API key, or an OIDC token in the OS keyring) does not carry over - sign in once; the [docs](docs/reference.md#manual-login) cover why, and the file-keyring manual login alternative.
 
 ## Update notifications
 
@@ -119,4 +113,8 @@ Store naming, the onboarding flow and the per-account rules: [docs/reference.md]
 
 MIT. Vibe is installed separately and remains subject to its own license and service terms.
 
-Based on the original idea of [opencode-with-vibe](https://github.com/ilyhalight/opencode-with-vibe).
+## Recommended extensions
+
+For agent-driven workflows we recommend the [Plan-Execute-Review skill](https://github.com/AiPrimitivesStudio/Plan-Execute-Review): it takes an idea through planning, execution and an independent review without babysitting the session.
+
+Not using opencode? To serve Mistral Vibe models over an OpenAI-compatible API to any harness that speaks the OpenAI protocol, use the OpenAi-Mistral-Vibe daemon, distributed as the npm package [`@aiprimitivesstudio/openai-mistral-vibe`](https://www.npmjs.com/package/@aiprimitivesstudio/openai-mistral-vibe): run `npx @aiprimitivesstudio/openai-mistral-vibe start` and point any OpenAI client at it.

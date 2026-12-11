@@ -21,16 +21,18 @@ test(
   async () => {
     await withIsolatedServer(
       {
-        // Two accounts: the default (the real login) plus one more - the exact
-        // multi-account config this release ships, with the per-account store
-        // this machine happens to have for the second name.
-        accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }],
+        // Two NAMED accounts - the exact all-named multi-account config this
+        // release ships: every account derives its own credential store
+        // (~/.vibe/file_keyring.<slug>.json) and its own model namespace,
+        // and this machine happens to hold those per-account stores.
+        accounts: [{ name: "Mistral Vibe" }, { name: "Work" }],
       },
       async (server) => {
         // ONE provider, constant: every model the plugin registers carries the
-        // mistral-vibe providerID - the main account's ids unprefixed
-        // (byte-identical to v1.x), the named account under work/, the auto
-        // route under auto/. The per-account and auto PROVIDERS are gone.
+        // mistral-vibe providerID and EVERY id is namespace-prefixed - the
+        // first account's models under mistral-vibe/, the Work account under
+        // work/, the auto route under auto/. No id is ever unprefixed (the
+        // all-named design). The per-account and auto PROVIDERS are gone.
         // The registration lands with the plugin's async setup (the stored
         // catalogs seed it, the probe refresh reloads it), which can trail the
         // server's first API answers - so poll for it instead of racing the
@@ -43,7 +45,14 @@ test(
           { label: "the staged plugin's provider registration", timeoutMs: 90_000 },
         )
         const ours = registered.filter((model) => model.providerID === "mistral-vibe")
-        assert.ok(ours.length > 0, "the staged plugin's main account must register its models")
+        assert.ok(ours.length > 0, "the staged plugin's account must register its models")
+        assert.ok(
+          ours.every((model) => model.id.includes("/")),
+          `every registered id is namespace-prefixed (all-named), got: ${ours
+            .map((model) => model.id)
+            .slice(0, 5)
+            .join(", ")}`,
+        )
         assert.ok(
           !registered.some(
             (model) => model.providerID === "mistral-vibe-work" || model.providerID === "mistral-vibe-auto",
@@ -58,7 +67,7 @@ test(
         const connection = await isoFetch(server, "/api/integration/mistral-vibe")
         assert.equal(connection.status, 200)
         const healthy = (connection.json.data.connections ?? []).filter((entry) => !entry.status)
-        assert.ok(healthy.length > 0, "the default account's connection must be healthy")
+        assert.ok(healthy.length > 0, "the first account's connection must be healthy")
         const workIntegration = await isoFetch(server, "/api/integration/mistral-vibe-work")
         assert.equal(workIntegration.status, 200, "the Work account keeps its own /connect card")
 
@@ -74,20 +83,20 @@ test(
         )
         const auto = fresh.filter((model) => model.providerID === "mistral-vibe" && model.id.startsWith("auto/"))
         const autoTails = auto.map((model) => model.id.slice("auto/".length))
-        const mainIds = fresh
-          .filter((model) => model.providerID === "mistral-vibe" && !model.id.includes("/"))
-          .map((model) => model.id)
+        const firstIds = fresh
+          .filter((model) => model.providerID === "mistral-vibe" && model.id.startsWith("mistral-vibe/"))
+          .map((model) => model.id.slice("mistral-vibe/".length))
         const workTails = fresh
           .filter((model) => model.providerID === "mistral-vibe" && model.id.startsWith("work/"))
           .map((model) => model.id.slice("work/".length))
-        const configuredTails = [...mainIds, ...workTails]
+        const configuredTails = [...firstIds, ...workTails]
         assert.ok(auto.length > 0, "the auto route must register its union with the two-account config")
         assert.equal(new Set(autoTails).size, autoTails.length, "the auto union must list no duplicate raw model ids")
-        const missing = mainIds.filter((id) => !autoTails.includes(id))
+        const missing = firstIds.filter((id) => !autoTails.includes(id))
         assert.deepEqual(
           missing,
           [],
-          `the auto union must carry every model of the default account (missing: ${missing.join(", ")})`,
+          `the auto union must carry every model of the first account (missing: ${missing.join(", ")})`,
         )
         const foreign = autoTails.filter((id) => !configuredTails.includes(id))
         assert.deepEqual(
@@ -104,7 +113,9 @@ test(
         ]
         assert.deepEqual(
           namespaces,
-          [...namespaces].filter((namespace) => namespace === "auto" || namespace === "work"),
+          [...namespaces].filter(
+            (namespace) => namespace === "auto" || namespace === "work" || namespace === "mistral-vibe",
+          ),
           `only the configured namespaces appear (got: ${namespaces.join(", ")})`,
         )
 
@@ -126,7 +137,7 @@ test(
             .join(" | ")
         }
 
-        // A real completion through the main account's UNPREFIXED model: session -> model switch -> prompt -> assistant answer - the reference is byte-identical to v1.x end to end.
+        // A real completion through the first account's NAMESPACED model: session -> model switch -> prompt -> assistant answer - the all-named reference (mistral-vibe/<model>) survives the whole turn.
         const created = await isoFetch(server, "/api/session", {
           method: "POST",
           body: JSON.stringify({ title: "isolated pre-release e2e" }),
@@ -136,8 +147,10 @@ test(
         const sessionID = created.json.data?.id
         assert.ok(sessionID, `session creation returned: ${JSON.stringify(created.json).slice(0, 200)}`)
         try {
-          const model = fresh.find((entry) => entry.providerID === "mistral-vibe" && !entry.id.includes("/"))
-          assert.ok(model, "the main account must serve an unprefixed model id")
+          const model = fresh.find(
+            (entry) => entry.providerID === "mistral-vibe" && entry.id.startsWith("mistral-vibe/"),
+          )
+          assert.ok(model, "the first account must serve a namespaced model id")
           const switched = await isoFetch(server, `/api/session/${sessionID}/model`, {
             method: "POST",
             body: JSON.stringify({ model: { id: model.id, providerID: model.providerID } }),
@@ -168,8 +181,8 @@ test(
           assert.ok(answer.text.length > 0, "the isolated server must produce an assistant answer")
           assert.equal(answer.assistant.model?.providerID, "mistral-vibe")
           assert.ok(
-            !(answer.assistant.model?.id ?? "").includes("/"),
-            `the main account's reference must stay unprefixed end to end, got: ${answer.assistant.model?.id}`,
+            (answer.assistant.model?.id ?? "").startsWith("mistral-vibe/"),
+            `the account-namespaced reference must survive the turn end to end, got: ${answer.assistant.model?.id}`,
           )
         } finally {
           await isoFetch(server, `/api/session/${sessionID}`, { method: "DELETE" })
