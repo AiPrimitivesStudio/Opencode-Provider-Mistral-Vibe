@@ -1,6 +1,6 @@
 import { accountSlug, validateNewAccountName } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 import type { Account, AccountDraft } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
-import { originalStorePath } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
+import type { CopyResult } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
 
 // The config-ux command core: a PURE module behind the /opencode-mistral-vibe:accounts
 // command (plan-config-ux-02-execution.md T1, citing D1/D2/D3). Mirrors src/report.ts:
@@ -8,13 +8,16 @@ import { originalStorePath } from "@aiprimitivesstudio/mistral-vibe-runtime/acco
 // cause, so the command wiring steers it inline (never-mask). The module is
 // steer-only: it NEVER writes a config file and NEVER deletes a credential store -
 // the agent performs the surgical comment-preserving edit (and any explicitly
-// confirmed deletion) under opencode's permission machinery.
+// confirmed deletion) under opencode's permission machinery. ALL-NAMED: every
+// account is a named account with its own credential store
+// (~/.vibe/file_keyring.<slug>.json) and its own model namespace (<slug>/<model>);
+// no account is ever special, and no steer here names the original store.
 
 export type { AccountDraft } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 
 /** The accounts argument, parsed: one of the four verbs or the usage request. */
 export type ParsedAccountsArg =
-  | { verb: "add"; name: string }
+  | { verb: "add"; name: string; copyLogin: boolean }
   | { verb: "remove"; name: string; deleteCredentials: boolean }
   | { verb: "rename"; oldName: string; newName: string }
   | { verb: "login"; name: string }
@@ -22,13 +25,14 @@ export type ParsedAccountsArg =
 
 /**
  * Parse the accounts command's argument (the text after the command name):
- * trim, the verb token, the --delete-credentials flag for remove, the two
- * names for rename and the one name for login (exactly that, else usage).
- * Bare or unknown input asks for usage - the wiring steers the usage message
- * listing all four verbs plus the configured accounts (the command's own
- * name-or-id matching pattern). accounts is the configured view, passed for
- * call-site symmetry with that pattern; parsing stays purely syntactic - the
- * semantic validation lives in validateNewAccountName/validateRename.
+ * trim, the verb token, the optional --copy-login flag for add (accepted on
+ * add only), the --delete-credentials flag for remove, the two names for
+ * rename and the one name for login (exactly that, else usage). Bare or
+ * unknown input asks for usage - the wiring steers the usage message listing
+ * all four verbs plus the configured accounts (the command's own name-or-id
+ * matching pattern). accounts is the configured view, passed for call-site
+ * symmetry with that pattern; parsing stays purely syntactic - the semantic
+ * validation lives in validateNewAccountName/validateRename.
  */
 export function parseAccountsArg(
   text: string,
@@ -39,8 +43,10 @@ export function parseAccountsArg(
   if (trimmed.length === 0) return { verb: "usage" }
   const [verb, ...rest] = trimmed.split(/\s+/)
   if (verb === "add") {
-    if (rest.length !== 1) return { verb: "usage" }
-    return { verb: "add", name: rest[0] }
+    const copyLogin = rest.includes("--copy-login")
+    const names = rest.filter((token) => token !== "--copy-login")
+    if (names.length !== 1) return { verb: "usage" }
+    return { verb: "add", name: names[0], copyLogin }
   }
   if (verb === "remove") {
     const deleteCredentials = rest.includes("--delete-credentials")
@@ -54,7 +60,7 @@ export function parseAccountsArg(
   }
   if (verb === "login") {
     // The whole tail is the account name (the former login command's
-    // semantics): multi-word names ("Mistral Vibe") are one name.
+    // semantics): multi-word names are one name.
     if (rest.length === 0) return { verb: "usage" }
     return { verb: "login", name: rest.join(" ") }
   }
@@ -66,78 +72,105 @@ const RELOAD_RESTART =
   "OpenCode watches its config files and reloads them on save (config.updated); if the new provider does not appear in /connect after the reload, restart the OpenCode server (opencode service restart) - rapid double reloads can leave plugins unloaded (anomalyco/opencode#60229)"
 
 /**
- * Build the ONE add instruction (D3 (1)): the edit sets the accounts array
- * of the plugin options to the COMPLETE resolved proposal - the main entry
- * first with "main": true, then every existing named account, then the new
- * one - so the visible config never lies and, with the config layer's merge
- * semantics, even a sloppy edit that drops the main entry resolves
- * identically (defense in depth). The surgical comment-preserving edit
- * instruction, the pinned reload/restart wording and the launch-now chain
- * follow: the guided login launches with the add, and once OpenCode reloads
- * the config the account appears in /connect already logged in with its
- * models under its namespace. An ALREADY configured name (matched
- * case-insensitively) is the D3 (2) idempotent path: no edit instruction -
- * the steer says the account is already configured and points at the login
- * verb.
+ * The --copy-login outcome as the wiring hands it in: the runtime's CopyResult,
+ * or the real fs failure's cause after the wiring catches copyOriginalStoreOnce's
+ * throw (never masked).
  */
-export function buildAddInstruction(draft: AccountDraft, accounts: readonly Account[]): string {
+export type CopyLoginOutcome = CopyResult | { status: "error"; cause: string }
+
+/**
+ * Word the REAL --copy-login outcome for the add steer: the wiring runs
+ * copyOriginalStoreOnce (the one-time original-store copy) BEFORE launching the
+ * guided sign-in and hands the verdict in. Every wording carries the
+ * read-only promise - the original store is only ever read; it stays the vibe
+ * CLI's own estate, never modified, moved or deleted.
+ */
+export function copyOutcomeLine(outcome: CopyLoginOutcome, draft: AccountDraft): string {
+  switch (outcome.status) {
+    case "copied":
+      return `The --copy-login copy succeeded: the existing login was copied from the original store at ~/.vibe/file_keyring.json into the new account's own store at ${draft.credentials}. The original store is only ever read - it is never modified, moved or deleted.`
+    case "skipped-source-absent":
+      return `The --copy-login copy found no original store at ~/.vibe/file_keyring.json, so nothing was copied and the guided sign-in starts fresh into the new account's own store at ${draft.credentials}. The original store is only ever read - it is never modified, moved or deleted.`
+    case "skipped-target-exists":
+      return `The --copy-login copy skipped: the new account's own store at ${draft.credentials} already exists, so nothing was copied and nothing was overwritten. The original store is only ever read - it is never modified, moved or deleted.`
+    case "error":
+      return `The --copy-login copy failed: ${outcome.cause} The original store is only ever read - it is never modified, moved or deleted.`
+  }
+}
+
+/**
+ * Build the ONE add instruction (D3 (1)): the edit sets the accounts array
+ * of the plugin options to the COMPLETE resolved proposal - every already
+ * configured account in its configured order, then the new one - so the
+ * visible config never lies. All-named: every entry is `{ "name": ... }`, no
+ * entry is ever special. The surgical comment-preserving edit instruction,
+ * the pinned reload/restart wording and the launch-now chain follow: the
+ * guided login launches with the add, and once OpenCode reloads the config
+ * the account appears in /connect already logged in with its models under its
+ * namespace. With --copy-login the wiring copies the original store into the
+ * new account's own store BEFORE the sign-in and hands the REAL outcome in
+ * (copyOutcomeLine); that outcome block is then part of this message, and
+ * without the flag no copy wording appears at all. An ALREADY configured
+ * name (matched case-insensitively) is the D3 (2) idempotent path: no edit
+ * instruction - the steer says the account is already configured and points
+ * at the login verb.
+ */
+export function buildAddInstruction(
+  draft: AccountDraft,
+  accounts: readonly Account[],
+  opts: { copyOutcome?: CopyLoginOutcome } = {},
+): string {
   const names = accounts.map((account) => account.name)
   if (names.some((name) => name.toLowerCase() === draft.name.toLowerCase()))
     return `The account "${draft.name}" is already configured (names match case-insensitively) - there is nothing to add. Run /opencode-mistral-vibe:accounts login ${draft.name} to enter the guided login for it.`
-  // The proposal: the main account first (its resolved name, "main": true),
-  // every existing named account in configured order, the new entry last.
+  // The proposal: every existing account in configured order, the new entry last.
   const entries = [
-    `  { "name": ${JSON.stringify(accounts.find((account) => account.main)?.name ?? "Mistral Vibe")}, "main": true }`,
-    ...accounts.filter((account) => !account.main).map((account) => `  { "name": ${JSON.stringify(account.name)} }`),
+    ...accounts.map((account) => `  { "name": ${JSON.stringify(account.name)} }`),
     `  { "name": ${JSON.stringify(draft.name)} }`,
   ]
   return [
-    `To add the Vibe account "${draft.name}", edit the OpenCode config file surgically: set the \`accounts\` array of the opencode-mistral-vibe plugin options to exactly the entries below - the main account first (with "main": true), then every existing named account, then the new one - and preserve every comment (the file is JSONC; change nothing else):`,
+    `To add the Vibe account "${draft.name}", edit the OpenCode config file surgically: set the \`accounts\` array of the opencode-mistral-vibe plugin options to exactly the entries below - every already configured account in its configured order, then the new one - and preserve every comment (the file is JSONC; change nothing else):`,
     `[\n${entries.join(",\n")}\n]`,
     `Currently configured accounts: ${names.length > 0 ? names.join(", ") : "none"}.`,
     RELOAD_RESTART,
+    ...(opts.copyOutcome !== undefined ? [copyOutcomeLine(opts.copyOutcome, draft)] : []),
     `The guided login for "${draft.name}" is launching now: once OpenCode reloads the config, the account appears in /connect already logged in and its models appear under the Mistral Vibe provider as ${accountSlug(draft.name)}/<model>.`,
   ].join("\n\n")
 }
 
 /**
  * Build the ONE remove instruction (D3 (3)): the exact fragment to remove,
- * the credential store path named and KEPT by default; with
+ * the account's OWN credential store path named and KEPT by default; with
  * --delete-credentials the agent-side deletion instruction, only after the
  * user's explicit confirmation with opencode's permission machinery as the
- * backstop - the plugin itself never deletes credential stores. The main
- * account's store is the ORIGINAL one (accounts.ts originalStorePath).
+ * backstop - the plugin itself never deletes credential stores. Every
+ * account's store is its own file_keyring.<slug>.json, so the keep-note and
+ * the deletion instruction are uniform for every account.
  */
 export function buildRemoveInstruction(
   name: string,
   account: AccountDraft,
   opts: { deleteCredentials: boolean },
 ): string {
-  const store = account.credentials ?? originalStorePath()
-  const isMain = account.credentials === undefined
+  const store = account.credentials
   const lines = [
-    `To remove the Vibe account "${name}", edit the OpenCode config file surgically: remove the \`{ "name": "${name}" }\` entry from the \`accounts\` array of the opencode-mistral-vibe plugin options (preserve every comment - the file is JSONC; the array must keep at least one account).`,
-    isMain
-      ? `"${name}" is the main account: its login lives in the ORIGINAL credential store at ${store}. The store is KEPT - this edit removes only the config entry.`
-      : `The account's credential store at ${store} is KEPT - nothing is deleted by this edit.`,
+    `To remove the Vibe account "${name}", edit the OpenCode config file surgically: remove the \`{ "name": "${name}" }\` entry from the \`accounts\` array of the opencode-mistral-vibe plugin options (preserve every comment - the file is JSONC; change nothing else).`,
+    `The account's credential store at ${store} is KEPT - nothing is deleted by this edit.`,
     `After the reload, the account's card disappears from /connect. The stored model catalog of the removed account (keyed catalog:${account.id}) is left in place - scoped and harmless.`,
   ]
   if (opts.deleteCredentials)
     lines.push(
-      `The user asked to delete the credentials too: delete the file at ${store} yourself, but only after the user explicitly confirms it in this session - opencode's permission machinery is the backstop, and the plugin never deletes credential stores${isMain ? " (and this is the ORIGINAL store the vibe CLI itself uses - make sure the user understands that)" : ""}.`,
+      `The user asked to delete the credentials too: delete the file at ${store} yourself, but only after the user explicitly confirms it in this session - opencode's permission machinery is the backstop, and the plugin never deletes credential stores.`,
     )
   return lines.join("\n\n")
 }
 
 /**
- * Build the ONE rename instruction (D3 (4)). Named account: the config edit
- * AND the store-file rename with the exact old and new paths, both account
- * ids named, the namespace consequence (model references move to the new
- * namespace), the reload/restart wording. Main account: config-only, with the
- * store-untouched note (the original store follows the main account
- * regardless of name - accounts.ts originalStorePath) and the
- * no-model-reference-change guarantee (the main account's models stay
- * unprefixed).
+ * Build the ONE rename instruction (D3 (4)). UNIFORM for every account: the
+ * config edit AND the store-file rename with the exact old and new paths,
+ * both account ids named, the namespace consequence (model references move to
+ * the new namespace), the reload/restart wording. Every account is a named
+ * account with its own store, so every rename moves that store file.
  */
 export function buildRenameInstruction(
   oldName: string,
@@ -147,14 +180,6 @@ export function buildRenameInstruction(
 ): string {
   const configEdit = `edit the OpenCode config file surgically: in the \`accounts\` array of the opencode-mistral-vibe plugin options, change \`{ "name": "${oldName}" }\` to \`{ "name": "${newName}" }\` (preserve every comment - the file is JSONC)`
   const ids = `The account's id changes with the name: ${account.id} becomes ${draft.id} - reconnect the account under its new name in /connect after the reload.`
-  if (account.credentials === undefined)
-    return [
-      `To rename the Vibe account "${oldName}" to "${newName}", ${configEdit}.`,
-      `"${oldName}" is the main account: its login lives in the ORIGINAL credential store at ${originalStorePath()}, which stays untouched - do not rename, move or delete it; a main-account rename is a config edit only.`,
-      ids,
-      `The rename is cosmetic only - no model reference changes (the main account's models stay unprefixed).`,
-      RELOAD_RESTART,
-    ].join("\n\n")
   return [
     `To rename the Vibe account "${oldName}" to "${newName}", do both of these:`,
     `1. ${configEdit}.`,
@@ -168,9 +193,9 @@ export function buildRenameInstruction(
 /**
  * Validate a rename: the old name resolves case-insensitively (or by
  * account id, the command's name-or-id matching), the new name passes
- * validateNewAccountName against the OTHER accounts, and the main-account
- * exception surfaces as the draft's credentials === undefined (the original
- * store follows the main account regardless of name).
+ * validateNewAccountName against the OTHER accounts, and the draft always
+ * carries the new account's own credential-file path - every account is a
+ * named account with its own store, so every rename moves that store file.
  */
 export function validateRename(
   oldName: string,
@@ -196,13 +221,5 @@ export function validateRename(
   const others = accounts.filter((_, position) => position !== index)
   const validated = validateNewAccountName(trimmedNew, others)
   if (!validated.ok) return validated
-  return {
-    ok: true,
-    account,
-    draft: {
-      name: validated.draft.name,
-      id: validated.draft.id,
-      credentials: account.credentials === undefined ? undefined : validated.draft.credentials,
-    },
-  }
+  return { ok: true, account, draft: validated.draft }
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { vibePython } from "./helpers.mjs"
@@ -53,11 +53,18 @@ const THREE = [
   ["zai-glm-5-3", true],
 ]
 
+// ALL-NAMED fixtures: every account carries its own namespace and its own
+// credential store; there is no main flag anywhere. The id mirrors the
+// runtime's accountId rule (an already-prefixed slug is not double-prefixed).
+const namedAccount = (name, slug) => ({
+  name,
+  id: slug.startsWith("mistral-vibe") ? slug : `mistral-vibe-${slug}`,
+  namespace: slug,
+  credentials: `C:/vibe/file_keyring.${slug}.json`,
+})
+
 const deps = (overrides = {}) => ({
-  accounts: async () => [
-    { name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined },
-    { name: "Work", id: "mistral-vibe-work", main: false, credentials: "C:/vibe/file_keyring.work.json" },
-  ],
+  accounts: async () => [namedAccount("Mistral Vibe", "mistral-vibe"), namedAccount("Work", "work")],
   catalog: async () => catalogRaw("cache", THREE),
   connection: async () => ({ id: "cred_test" }),
   autoState: () => ({
@@ -165,7 +172,7 @@ test("probeStore: exists-readable, exists-unparseable with a REDACTED cause, and
   }
 })
 
-test("the per-account store sections: the main account reads the original store, named accounts their own; every state renders", async () => {
+test("the per-account store sections: every account probes its OWN credential file; every state renders", async () => {
   const called = []
   const message = buildStatusMessage(
     await collectStatus(
@@ -179,15 +186,14 @@ test("the per-account store sections: the main account reads the original store,
   )
   assert.deepEqual(
     called,
-    [join(homedir(), ".vibe", "file_keyring.json"), "C:/vibe/file_keyring.work.json"],
-    "the main account's store path is the original ~/.vibe store, a named account's is its own file",
+    ["C:/vibe/file_keyring.mistral-vibe.json", "C:/vibe/file_keyring.work.json"],
+    "every account's store probe reads that account's own credentials path - no fallback, no original store",
   )
   assert.ok(
-    message.includes(
-      `Mistral Vibe (mistral-vibe, main): store ${join(homedir(), ".vibe", "file_keyring.json")} exists-readable`,
-    ),
+    message.includes("Mistral Vibe (mistral-vibe): store C:/vibe/file_keyring.mistral-vibe.json exists-readable"),
   )
   assert.ok(message.includes("Work (mistral-vibe-work): store C:/vibe/file_keyring.work.json exists-readable"))
+  assert.ok(!message.includes(", main"), "no store section renders a ', main' label - every account renders uniformly")
   const mixed = buildStatusMessage(
     await collectStatus(
       deps({
@@ -203,7 +209,7 @@ test("the per-account store sections: the main account reads the original store,
   )
   assert.ok(
     mixed.includes(
-      `store ${join(homedir(), ".vibe", "file_keyring.json")} exists-unparseable (real cause: Unexpected token 'S', "<store content redacted>" is not valid JSON)`,
+      `store C:/vibe/file_keyring.mistral-vibe.json exists-unparseable (real cause: Unexpected token 'S', "<store content redacted>" is not valid JSON)`,
     ),
   )
   assert.ok(mixed.includes("store C:/vibe/file_keyring.work.json missing"))
@@ -222,14 +228,22 @@ test("the per-account store sections: the main account reads the original store,
   )
 })
 
-// (4) the keyring-backend probe (real implementation, offline)
+// (4) the keyring-backend probe (real implementation, offline). The probe
+// spawns under environment(account) - the account is REQUIRED (all-named: no
+// account, no bridge environment), any account's env proves the trio rode along.
+const PROBE_ACCOUNT = {
+  name: "Probe",
+  id: "mistral-vibe-probe",
+  namespace: "probe",
+  credentials: "C:/vibe/file_keyring.probe.json",
+}
 test("probeBackend: the backend imports under the test interpreter (its success proves the environment trio rode along)", async () => {
-  const ok = await probeBackend(vibePython())
+  const ok = await probeBackend(vibePython(), PROBE_ACCOUNT)
   assert.deepEqual(ok, { ok: true })
 })
 
 test("probeBackend: a failing probe carries the real stderr, never a mask", async () => {
-  const failed = await probeBackend(process.execPath)
+  const failed = await probeBackend(process.execPath, PROBE_ACCOUNT)
   assert.equal(failed.ok, false)
   assert.ok(failed.cause.length > 0, `the real stderr must ride along, got: ${JSON.stringify(failed)}`)
 })
@@ -262,7 +276,12 @@ test("the real bridge probe returns the fake bridge's catalog source and authent
   })
   delete process.env.FAKE_BRIDGE_SCENARIO
   try {
-    const probe = await probeBridge({ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined })
+    const probe = await probeBridge({
+      name: "Mistral Vibe",
+      id: "mistral-vibe",
+      namespace: "mistral-vibe",
+      credentials: "C:/vibe/file_keyring.mistral-vibe.json",
+    })
     assert.equal(probe.catalog?.source, "remote")
     assert.equal(probe.catalog?.models.length, 5)
     assert.equal(probe.catalog?.models.filter((model) => model.authenticated).length, 5)
@@ -368,6 +387,12 @@ test("an accounts-read failure renders the store and bridge sections unavailable
     message.includes(
       "Bridge probes (one zero-spend probe request per account - never a completion):\nunavailable (real cause: accounts exploded)",
     ),
+  )
+  assert.ok(
+    message.includes(
+      "vibe_file_keyring: unknown (real cause: not probed (the accounts read failed: accounts exploded))",
+    ),
+    "the backend probe needs an account's bridge environment - a failed accounts read names its real cause",
   )
   assert.ok(message.startsWith(HEADER), "the message is still assembled around the failure")
 })

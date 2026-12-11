@@ -36,7 +36,6 @@ const happyDeps = () => ({
     {
       name: "Mistral Vibe",
       id: "mistral-vibe",
-      main: true,
       connected: { ok: true, value: true },
       authenticated: { ok: true, value: true },
     },
@@ -160,42 +159,36 @@ test("account variants: every state and failure renders with its real cause or s
       {
         name: "Main",
         id: "mistral-vibe",
-        main: true,
         connected: { ok: true, value: true },
         authenticated: { ok: true, value: true },
       },
       {
         name: "Work",
         id: "mistral-vibe-work",
-        main: false,
         connected: { ok: true, value: true },
         authenticated: { ok: true, value: false },
       },
       {
         name: "Ghost",
         id: "mistral-vibe-ghost",
-        main: false,
         connected: { ok: true, value: false },
         authenticated: { ok: false, cause: "no catalog loaded yet" },
       },
       {
         name: "Fresh",
         id: "mistral-vibe-fresh",
-        main: false,
         connected: { ok: true, value: true },
         authenticated: { ok: false, cause: "no catalog loaded yet" },
       },
       {
         name: "Broken",
         id: "mistral-vibe-broken",
-        main: false,
         connected: { ok: false, cause: "integration read failed" },
         authenticated: { ok: true, value: true },
       },
       {
         name: "Noted",
         id: "mistral-vibe-noted",
-        main: false,
         connected: { ok: true, value: true },
         authenticated: { ok: true, value: true },
         note: "last refresh failed",
@@ -337,4 +330,25 @@ test("_setReportDeps(undefined) restores the production defaults", async () => {
   assert.ok(production.opencodeVersion.cause.length > 0)
   assert.equal(production.accounts.ok, false, "without the command wiring the real cause renders inline")
   assert.ok(production.accounts.cause.length > 0)
+})
+
+// (12) all-named source guard: the AccountReport type carries NO main field.
+// The flag was the "main account" special case; every account is now named and
+// the renderer never sees a main flag. Source-level: the type line is gone.
+test("all-named source guard: report.ts's AccountReport has no main field", async () => {
+  const { readFileSync } = await import("node:fs")
+  const { fileURLToPath } = await import("node:url")
+  const source = readFileSync(fileURLToPath(new URL("../src/report.ts", import.meta.url)), "utf8")
+  const accountReport = source.slice(
+    source.indexOf("export interface AccountReport"),
+    source.indexOf("}", source.indexOf("export interface AccountReport")),
+  )
+  assert.ok(
+    accountReport.length > 0 && !/\bmain\b/.test(accountReport),
+    "the AccountReport interface must not declare a main field",
+  )
+  assert.ok(
+    !source.includes("main: boolean") && !/\bmain\b/.test(source),
+    "report.ts carries no main anywhere (no field, no copy, no label)",
+  )
 })

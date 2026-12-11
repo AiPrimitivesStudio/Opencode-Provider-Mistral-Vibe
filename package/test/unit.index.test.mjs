@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -139,7 +139,10 @@ test("setup skips entirely inside a workspace instance", async () => {
 })
 
 test("setup registers the provider, integration and sdk hook, then refreshes", async () => {
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     assert.equal(ctx.calls.providerAdd.info.name, "Mistral Vibe")
@@ -151,8 +154,8 @@ test("setup registers the provider, integration and sdk hook, then refreshes", a
     // setup() settles, so poll for its reload instead of assuming it ran.
     await poll(() => ctx.calls.reloads >= 1, { timeoutMs: 10_000, intervalMs: 25, label: "the startup refresh" })
     assert.ok(
-      ctx.calls.providerAdd.models.some((model) => model.id === "fake-model"),
-      "after the probe refreshes, the registered models must come from the bridge catalog",
+      ctx.calls.providerAdd.models.some((model) => model.id === "mistral-vibe/fake-model"),
+      "after the probe refreshes, the registered models must come from the bridge catalog under the account's namespace",
     )
     assert.equal(ctx.calls.reloads, 1, "the startup refresh must reload the provider exactly once")
     assert.ok(ctx.calls.status.length >= 1, "refresh must report connection status")
@@ -175,12 +178,16 @@ test("a stored catalog is used until the probe replaces it", async () => {
       { id: "saved-model", name: "Saved", context: 5, output: 5, images: false, efforts: [], authenticated: true },
     ],
   }
-  const ctx = mockContext({ saved, connection: CONNECTION })
+  const ctx = mockContext({
+    saved,
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     assert.ok(
-      ctx.calls.adds[0].models.some((model) => model.id === "saved-model"),
-      "the stored catalog must register first",
+      ctx.calls.adds[0].models.some((model) => model.id === "mistral-vibe/saved-model"),
+      "the stored catalog must register first, under the account's namespace",
     )
   } finally {
     await teardown()
@@ -188,7 +195,11 @@ test("a stored catalog is used until the probe replaces it", async () => {
 })
 
 test("an unreadable stored catalog falls back to an empty one", async () => {
-  const ctx = mockContext({ saved: { nonsense: true }, connection: CONNECTION })
+  const ctx = mockContext({
+    saved: { nonsense: true },
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     assert.deepEqual(ctx.calls.adds[0].models, [])
@@ -199,7 +210,10 @@ test("an unreadable stored catalog falls back to an empty one", async () => {
 
 test("refresh marks the connection needs_auth when no model is authenticated", async () => {
   process.env.FAKE_BRIDGE_SCENARIO = "unauthenticated-catalog"
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     // The startup refresh is fire-and-forget: the status flip lands shortly
@@ -229,7 +243,10 @@ test("needs_auth names the plugin's accounts login command and the account, neve
   const { configure: configureRuntime } = await import("@aiprimitivesstudio/mistral-vibe-runtime/runtime")
   configureRuntime({ base: root })
   process.env.FAKE_BRIDGE_SCENARIO = "unauthenticated-catalog"
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     await poll(() => ctx.calls.status.some((entry) => entry.status !== undefined), {
@@ -257,7 +274,10 @@ test("needs_auth names the plugin's accounts login command and the account, neve
 
 test("refresh surfaces bridge probe failures on the connection status", async () => {
   process.env.FAKE_BRIDGE_SCENARIO = "bridge-error"
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     await poll(() => ctx.calls.status.some((entry) => entry.status !== undefined), {
@@ -274,7 +294,10 @@ test("refresh surfaces bridge probe failures on the connection status", async ()
 })
 
 test("refresh runs again when the credential is switched", async () => {
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     // The startup refresh is fire-and-forget: wait for its landing before
@@ -304,7 +327,10 @@ test("refresh runs again when the credential is switched", async () => {
 })
 
 test("refresh failures log the real error message", async () => {
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   const logged = []
   const originalError = console.error
@@ -327,14 +353,18 @@ test("refresh failures log the real error message", async () => {
 })
 
 test("registered models carry bridge-fetched live costs, filtered effort variants and hidden handling", async () => {
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     // The startup refresh is fire-and-forget: the priced fixture models come
     // from the probe's reload, so wait for it before reading providerAdd.
     await poll(() => ctx.calls.reloads >= 1, { timeoutMs: 10_000, intervalMs: 25, label: "the startup refresh" })
     const models = ctx.calls.providerAdd.models
-    const priced = models.find((model) => model.id === "zai-glm-5-3-flash")
+    // ALL-NAMED: every registered id carries the account's slug namespace.
+    const priced = models.find((model) => model.id === "mistral-vibe/zai-glm-5-3-flash")
     assert.ok(priced, "the priced fixture model must be registered")
     assert.equal(priced.cost.length, 1, "a model with a bridge-fetched price must report a cost")
     assert.equal(priced.cost[0].input, 0.15, "the cost comes from the catalog event's live price, not a static table")
@@ -342,7 +372,7 @@ test("registered models carry bridge-fetched live costs, filtered effort variant
       priced.variants.map((variant) => variant.settings.effort),
       ["low", "high"],
     )
-    const filtered = models.find((model) => model.id === "deepseek-v4-1-flash-1017")
+    const filtered = models.find((model) => model.id === "mistral-vibe/deepseek-v4-1-flash-1017")
     assert.ok(filtered, "the fallback fixture model must be registered")
     assert.equal(filtered.cost.length, 1, "the deepseek fixture model carries its live price too")
     assert.equal(filtered.cost[0].input, 0.3)
@@ -351,18 +381,18 @@ test("registered models carry bridge-fetched live costs, filtered effort variant
       ["low", "high"],
       "a refused effort level must be filtered from the offered variants",
     )
-    const free = models.find((model) => model.id === "zai-glm-5-3-flash-vibe-free")
+    const free = models.find((model) => model.id === "mistral-vibe/zai-glm-5-3-flash-vibe-free")
     assert.ok(free, "the free-tier fixture model must be registered")
     assert.equal(free.cost.length, 1, "the named free tier reports an explicit zero cost")
     assert.equal(free.cost[0].input, 0)
-    const unpriced = models.find((model) => model.id === "fake-model")
+    const unpriced = models.find((model) => model.id === "mistral-vibe/fake-model")
     assert.ok(unpriced, "the unpriced fixture model must be registered")
     assert.equal(unpriced.cost.length, 0, "a model with no fetched price reports no cost (blank, never free)")
-    const hidden = models.find((model) => model.id === "hidden-model")
+    const hidden = models.find((model) => model.id === "mistral-vibe/hidden-model")
     assert.ok(hidden, "the hidden fixture model must be registered")
     assert.equal(hidden.enabled, false, "a hidden model must be registered disabled")
     assert.equal(
-      models.find((model) => model.id === "fake-model").enabled,
+      models.find((model) => model.id === "mistral-vibe/fake-model").enabled,
       true,
       "a non-hidden model must be registered enabled",
     )
@@ -372,7 +402,10 @@ test("registered models carry bridge-fetched live costs, filtered effort variant
 })
 
 test("concurrent refreshes are serialized so results cannot overwrite each other", async () => {
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   let inFlight = 0
   let maxInFlight = 0
   const originalSet = ctx.storage.set
@@ -418,7 +451,7 @@ test("setup() completes and registers while a bridge probe hangs (the startup re
   const ctx = mockContext({
     saved,
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   let teardown
   const settled = plugin.setup(ctx)
@@ -436,12 +469,15 @@ test("setup() completes and registers while a bridge probe hangs (the startup re
       "setup() must settle without waiting for the per-account bridge probes (the hang scenario stalls them)",
     )
     // The plugin is fully visible from the STORAGE-BACKED catalogs: the one
-    // provider (unprefixed main, namespaced account, auto union), both
+    // provider (every account's namespaced models, no unprefixed ids), both
     // integrations and every command register before any probe lands.
     const ids = [...new Set(ctx.calls.adds.map((entry) => entry.info.id))]
     assert.deepEqual(ids, ["mistral-vibe"], "the one provider is registered")
     const first = ctx.calls.adds[0].models.map((model) => model.id)
-    assert.ok(first.includes("stored-model"), "the main account's storage-backed model is registered unprefixed")
+    assert.ok(
+      first.includes("a/stored-model"),
+      "the A account's storage-backed model is registered under its namespace",
+    )
     assert.ok(first.includes("b/stored-model"), "the named account's storage-backed model is namespaced")
     assert.ok(first.includes("auto/stored-model"), "the auto union is registered from the storage-backed catalog")
     assert.deepEqual(
@@ -478,7 +514,10 @@ test("the sdk hook installs a VibeModel for the vibe package only", async () => 
 })
 
 test("setup() resolves configuration from context.options - the only config path", async () => {
-  const ctx = mockContext({ connection: CONNECTION, options: { python: "Z:/not-a-real/python.exe" } })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: "Z:/not-a-real/python.exe", accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     // The probe must run through the interpreter named in the plugin options:
@@ -532,7 +571,7 @@ test("setup registers ONE provider with account-namespaced model ids and ONE hoo
     connection: CONNECTION,
     options: {
       python: vibePython(),
-      accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }],
+      accounts: [{ name: "Mistral Vibe" }, { name: "Work" }],
     },
   })
   const teardown = await plugin.setup(ctx)
@@ -546,19 +585,19 @@ test("setup registers ONE provider with account-namespaced model ids and ONE hoo
       assert.equal(entry.info.name, "Mistral Vibe", "the provider name is the constant display name")
       assert.equal(entry.info.package, "aisdk:@opencode/vibe-agent")
     }
-    // The LAST registration (after the probes) carries every namespace: the
-    // main account UNPREFIXED (v1.x-identical ids), the named account under
-    // its slug with the (Account) label, the auto union under auto/. The
-    // startup refresh is fire-and-forget and each account's probe lands
-    // independently, so wait for the SETTLED registration - one carrying
-    // BOTH namespaces - instead of trusting adds.at(-1), which under load
-    // can still be the main account's reload before Work's has landed (the
-    // mid-state flake the T3 evidence run reproduced).
+    // The LAST registration (after the probes) carries every namespace: EVERY
+    // account's models live under its slug namespace (all-named: no account
+    // is ever unprefixed) with the (Account) label, and the auto union under
+    // auto/. The startup refresh is fire-and-forget and each account's probe
+    // lands independently, so wait for the SETTLED registration - one
+    // carrying BOTH namespaces - instead of trusting adds.at(-1), which under
+    // load can still be the first account's reload before Work's has landed
+    // (the mid-state flake the T3 evidence run reproduced).
     const settled = await poll(
       () =>
         ctx.calls.adds.find(
           (entry) =>
-            entry.models.some((model) => model.id === "fake-model") &&
+            entry.models.some((model) => model.id === "mistral-vibe/fake-model") &&
             entry.models.some((model) => model.id === "work/fake-model"),
         ),
       {
@@ -568,15 +607,16 @@ test("setup registers ONE provider with account-namespaced model ids and ONE hoo
       },
     )
     const models = settled.models
-    assert.ok(
-      models.some((model) => model.id === "fake-model"),
-      "the main account's ids stay unprefixed",
-    )
-    const mainModel = models.find((model) => model.id === "fake-model")
+    const own = models.find((model) => model.id === "mistral-vibe/fake-model")
+    assert.ok(own, "the Mistral Vibe account's model is registered under its namespace")
     assert.equal(
-      mainModel.name,
-      "Fake Model",
-      "a main account with the default name stays unlabeled (the v1.x single-account display)",
+      own.name,
+      "Fake Model (Mistral Vibe)",
+      "every account's models carry the (Account) label - there is no unlabeled default-name case",
+    )
+    assert.ok(
+      !models.some((model) => model.id === "fake-model"),
+      "no model id is ever unprefixed - every account is named",
     )
     const work = models.find((model) => model.id === "work/fake-model")
     assert.ok(work, "the named account's model is registered under its namespace")
@@ -594,39 +634,10 @@ test("setup registers ONE provider with account-namespaced model ids and ONE hoo
   }
 })
 
-test("a custom-named main account labels its unprefixed models like a named account", async () => {
-  const ctx = mockContext({
-    connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "Green", main: true }, { name: "Yellow" }] },
-  })
-  const teardown = await plugin.setup(ctx)
-  try {
-    const settled = await poll(
-      () =>
-        ctx.calls.adds.find(
-          (entry) =>
-            entry.models.some((model) => model.id === "fake-model") &&
-            entry.models.some((model) => model.id === "yellow/fake-model"),
-        ),
-      { timeoutMs: 10_000, intervalMs: 25, label: "the settled two-namespace registration" },
-    )
-    const main = settled.models.find((model) => model.id === "fake-model")
-    assert.ok(main, "the main account's ids stay unprefixed")
-    assert.equal(main.name, "Fake Model (Green)", "the named main account's models carry its (Name) label")
-    const yellow = settled.models.find((model) => model.id === "yellow/fake-model")
-    assert.equal(yellow.name, "Fake Model (Yellow)", "the named account carries its (Name) label")
-    const auto = settled.models.find((model) => model.id === "auto/fake-model")
-    assert.equal(auto.name, "Fake Model (Auto)", "the auto union carries the (Auto) label")
-  } finally {
-    await teardown()
-    delete process.env.FAKE_BRIDGE_SCENARIO
-  }
-})
-
 test("each account's catalog is stored under its own key, never cross-written", async () => {
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
@@ -644,7 +655,7 @@ test("each account's catalog is stored under its own key, never cross-written", 
 test("the single hook routes each namespaced id to its account's bridge with the RAW model id", async () => {
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
@@ -666,22 +677,29 @@ test("the single hook routes each namespaced id to its account's bridge with the
         delete process.env.FAKE_BRIDGE_SCENARIO
       }
     }
-    const main = await generate("zai-glm-5-3-flash")
-    assert.equal(main.rawId, "zai-glm-5-3-flash", "the unprefixed id reaches the bridge as the raw id")
-    assert.equal(main.store, "<unset>", "the unprefixed id runs on the main account's original store")
+    const a = await generate("a/zai-glm-5-3-flash")
+    assert.equal(a.rawId, "zai-glm-5-3-flash", "the namespaced id is stripped to the raw id")
+    assert.ok(
+      a.store?.includes("file_keyring.a.json"),
+      `the a/ namespace serves through A's own credential store, got: ${a.store}`,
+    )
     const named = await generate("b/zai-glm-5-3-flash")
     assert.equal(named.rawId, "zai-glm-5-3-flash", "the namespaced id is stripped to the raw id")
     assert.ok(
       named.store?.includes("file_keyring.b.json"),
       `the b/ namespace serves through B's own credential store, got: ${named.store}`,
     )
-    const unknown = await generate("weird/zai-glm-5-3-flash")
-    assert.equal(
-      unknown.rawId,
-      "weird/zai-glm-5-3-flash",
-      "an unknown namespace head is never dropped - the whole string is the raw id",
+    await assert.rejects(
+      generate("zai-glm-5-3-flash"),
+      (error) => error.message.includes("has no account namespace") && error.message.includes("every account is named"),
+      "an unprefixed reference is a loud error - there is no main account to fall back to",
     )
-    assert.equal(unknown.store, "<unset>", "the unknown head routes to the main account")
+    await assert.rejects(
+      generate("weird/zai-glm-5-3-flash"),
+      (error) =>
+        error.message.includes('names the unknown account namespace "weird"') && error.message.includes("a, b"),
+      "an unknown namespace head is a loud error naming the configured namespaces - never a fallback to an account",
+    )
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
@@ -711,7 +729,7 @@ test("the two-account config registers the deduped authenticated auto union unde
   }
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   ctx.storage.get = async (key) =>
     key === "catalog:mistral-vibe-a"
@@ -751,16 +769,19 @@ test("the two-account config registers the deduped authenticated auto union unde
       "Shared (Auto)",
       "the auto union carries the (Auto) label",
     )
-    // A is the main account: its ids stay unprefixed. B is namespaced under
-    // its slug - including its unauthenticated model (only the auto union
-    // filters on authenticated).
-    assert.ok(ids(first).includes("shared-model") && ids(first).includes("only-a-model"), "A's ids stay unprefixed")
+    // A is configured first: its ids live under the a/ namespace like every
+    // account's (all-named). B is namespaced under its slug - including its
+    // unauthenticated model (only the auto union filters on authenticated).
+    assert.ok(
+      ids(first).includes("a/shared-model") && ids(first).includes("a/only-a-model"),
+      "A's ids are namespaced under a/",
+    )
     assert.ok(ids(first).includes("b/shared-model"), "B's models are registered under its namespace")
     assert.ok(ids(first).includes("b/unauth-model"), "B's unauthenticated model still registers under its namespace")
     assert.equal(
-      first.models.find((model) => model.id === "b/shared-model").name,
-      "Shared (B)",
-      "the namespaced model carries the (Account) label",
+      first.models.find((model) => model.id === "a/shared-model").name,
+      "Shared (A)",
+      "every account's model carries the (Account) label",
     )
     // The union recomputes on every reload - no separate storage: after the
     // probe refresh the saved-only model is gone and the probe catalog is in.
@@ -802,7 +823,7 @@ test("the single-account config registers no auto/ namespace and keeps exactly o
   }
 })
 
-test("REGRESSION: the main account's registered unprefixed ids are byte-identical whether accounts is absent or a named account is merged in", async () => {
+test("REGRESSION: absent accounts register the ONE provider with ZERO models, and every registered id is namespace-prefixed", async () => {
   const saved = {
     type: "catalog",
     version: "t",
@@ -828,37 +849,45 @@ test("REGRESSION: the main account's registered unprefixed ids are byte-identica
       },
     ],
   }
-  // The FIRST registration (built from the stored catalog, before the probe)
-  // is the deterministic comparison target.
-  const unprefixed = (ctx) => ctx.calls.adds[0].models.filter((model) => !model.id.includes("/"))
+  // ALL-NAMED: absent accounts resolve to ZERO accounts - the single provider
+  // still registers (visible, with its commands) but serves no models until
+  // an account is added. There is no default main account and no merge step.
   const bare = mockContext({ saved, connection: CONNECTION })
   const teardownBare = await plugin.setup(bare)
   try {
-    const merged = mockContext({
+    const ids = [...new Set(bare.calls.adds.map((entry) => entry.info.id))]
+    assert.deepEqual(ids, ["mistral-vibe"], "the one provider is registered even with zero accounts")
+    assert.deepEqual(
+      bare.calls.adds[0].models,
+      [],
+      "absent accounts means ZERO models - no default account is ever prepended",
+    )
+    assert.equal(bare.calls.hooks.length, 1, "the single sdk hook still installs")
+    // With one named account, every registered model id is namespace-prefixed:
+    // the account's slug namespace, no unprefixed id anywhere. There is no
+    // accounts-shape whose registration leaks an unprefixed model id.
+    const named = mockContext({
       saved,
       connection: CONNECTION,
-      // MERGE SEMANTICS: no main: true entry, so the default main account is
-      // prepended and the main models must register EXACTLY as without the
-      // accounts option at all.
-      options: { python: vibePython(), accounts: [{ name: "Yellow" }] },
+      options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
     })
-    const teardownMerged = await plugin.setup(merged)
+    const teardownNamed = await plugin.setup(named)
     try {
+      const unprefixed = named.calls.adds[0].models.filter((model) => !model.id.includes("/"))
       assert.deepEqual(
-        unprefixed(merged),
-        unprefixed(bare),
-        "merging a named account in must not change the main account's unprefixed registrations one byte",
+        unprefixed,
+        [],
+        "every registered model id is <slug>/<model> - no unprefixed registration exists",
       )
-      // The mock's storage answers the Yellow key with the same saved catalog,
-      // so Yellow's copies of the same models appear ONLY under its namespace.
-      const namespaced = merged.calls.adds[0].models.filter((model) => model.id.startsWith("yellow/"))
-      assert.equal(namespaced.length, 2, "the named account's models are registered under its namespace")
+      const namespaced = named.calls.adds[0].models.filter((model) => model.id.startsWith("mistral-vibe/"))
+      assert.equal(namespaced.length, 2, "the account's models are registered under its slug namespace")
       assert.ok(
-        merged.calls.adds[0].models.some((model) => model.id === "auto/zai-glm-5-3-flash"),
-        "2+ accounts derive the auto/ union",
+        named.calls.adds[0].models.every((model) => model.name.endsWith("(Mistral Vibe)")),
+        "every model carries the (Account) label",
       )
+      assert.equal(named.calls.hooks.length, 1, "one account still derives no auto route")
     } finally {
-      await teardownMerged()
+      await teardownNamed()
     }
   } finally {
     await teardownBare()
@@ -884,7 +913,7 @@ test("the auto/ namespace serves each request through the budget-winning account
   }
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
     saved,
   })
   const teardown = await plugin.setup(ctx)
@@ -920,7 +949,7 @@ test("a budget fetch answered without a budget event records the real cause", as
   process.env.FAKE_BRIDGE_SCENARIO = "stream"
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
@@ -949,7 +978,7 @@ test("the 30-minute catalog tick refreshes every account's catalog and teardown 
   })
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
@@ -983,7 +1012,7 @@ test("the auto provider refreshes the catalogs and retries a model that appears 
   const counterFile = join(tmpdir(), `vibe-catalog-counter-${process.pid}.json`)
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
@@ -1032,7 +1061,7 @@ test("a model no account offers surfaces the original never-masked error", async
   resetAutoState()
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
@@ -1065,7 +1094,7 @@ test("a model offered but unauthenticated everywhere counts as absent for the au
   process.env.FAKE_BRIDGE_SCENARIO = "unauthenticated-catalog"
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
@@ -1096,7 +1125,7 @@ test("the tick's refresh failures log the real cause and never break the tick", 
   })
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   ctx.storage.set = async () => {
@@ -1159,7 +1188,11 @@ test("the report command executes and steers exactly ONE message with the collec
       { id: "fake-model", name: "Fake", context: 5, output: 5, images: false, efforts: [], authenticated: true },
     ],
   }
-  const ctx = mockContext({ saved, connection: CONNECTION })
+  const ctx = mockContext({
+    saved,
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:report")
@@ -1363,7 +1396,10 @@ test("the status command steers exactly ONE message from the seeded in-memory st
     }),
     log: async () => ({ exists: true, size: 1234 }),
   })
-  const ctx = mockContext({ saved })
+  const ctx = mockContext({
+    saved,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     ctx.integration.connection.active = async () => CONNECTION
@@ -1382,7 +1418,7 @@ test("the status command steers exactly ONE message from the seeded in-memory st
       ),
     )
     assert.ok(
-      steered.text.includes('Account "Mistral Vibe" (mistral-vibe, main): connected'),
+      steered.text.includes('Account "Mistral Vibe" (mistral-vibe): connected'),
       "the wiring's connection reader feeds the account line",
     )
     assert.ok(steered.text.includes("  Models: 1/2 authenticated"), "the stored catalog feeds the model counts")
@@ -1410,7 +1446,7 @@ test("the status command steers exactly ONE message from the seeded in-memory st
     )
     assert.ok(
       steered.text.includes(
-        `Mistral Vibe (mistral-vibe, main): store ${join(homedir(), ".vibe", "file_keyring.json")} exists-readable`,
+        `Mistral Vibe (mistral-vibe): store ${join(homedir(), ".vibe", "file_keyring.mistral-vibe.json")} exists-readable`,
       ),
       "the credential store's existence and parseability render (never the content)",
     )
@@ -1495,7 +1531,10 @@ test("the models command steers exactly ONE message with the cost lines and the 
   _setStatusDeps({
     prices: () => ({ "zai-glm-5-3-flash": { input: 3, output: 4, cache: { read: 0.2, write: 0.1 } } }),
   })
-  const ctx = mockContext({ saved })
+  const ctx = mockContext({
+    saved,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     await command(ctx, "opencode-mistral-vibe:models").execute({
@@ -1534,7 +1573,10 @@ test("the models command steers exactly ONE message with the cost lines and the 
 })
 
 test("the refresh command without an auto provider steers the skip-reason summary once", async () => {
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     const reloadsBefore = ctx.calls.reloads
@@ -1568,7 +1610,7 @@ test("the refresh command with an auto provider invokes both refresh functions a
   const { _setBudgetFetcher, BUDGET_TTL_MS } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
   const ctx = mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
@@ -1620,7 +1662,7 @@ test("the refresh command with an auto provider invokes both refresh functions a
 test("a failed budget refresh surfaces its real cause in the summary and the command still steers once", async () => {
   const { _setBudgetFetcher, BUDGET_TTL_MS } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
   const ctx = mockContext({
-    options: { python: vibePython(), accounts: [{ name: "A", main: true }, { name: "B" }] },
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
   })
   const teardown = await plugin.setup(ctx)
   try {
@@ -1675,7 +1717,7 @@ const STORE_STUDIO = join(homedir(), ".vibe", "file_keyring.studio.json")
 const accountsContext = () =>
   mockContext({
     connection: CONNECTION,
-    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe", main: true }, { name: "Work" }] },
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }, { name: "Work" }] },
   })
 
 test("the accounts command registers beside the six with the merged description", async () => {
@@ -1705,9 +1747,9 @@ test("the accounts command: a bare run steers ONE usage message listing all four
     assert.equal(steered.delivery, "steer")
     assert.ok(
       steered.text.includes(
-        "Usage: /opencode-mistral-vibe:accounts add <name> | remove <name> [--delete-credentials] | rename <old> <new> | login <name>.",
+        "Usage: /opencode-mistral-vibe:accounts add <name> [--copy-login] | remove <name> [--delete-credentials] | rename <old> <new> | login <name>.",
       ),
-      "the usage lists all four verbs with the D1 arg shape",
+      "the usage lists all four verbs with the D1 arg shape, --copy-login on add",
     )
     assert.ok(steered.text.includes("Configured accounts: Mistral Vibe, Work."), "the configured accounts are listed")
   } finally {
@@ -1746,8 +1788,12 @@ test("the accounts command: add with a new name steers the instruction AND launc
       assert.equal(steered.delivery, "steer")
       assert.ok(steered.text.includes('{ "name": "Studio" }'), "the exact JSON fragment for the surgical edit")
       assert.ok(
-        steered.text.includes('{ "name": "Mistral Vibe", "main": true }'),
-        "the edit proposes the COMPLETE array with the main entry first",
+        steered.text.includes('{ "name": "Mistral Vibe" }'),
+        "the edit proposes the COMPLETE array with every existing named account",
+      )
+      assert.ok(
+        !steered.text.includes('"main": true') && !/"main"/.test(steered.text),
+        "the proposal carries no main entry - every account is a named account",
       )
       assert.ok(
         steered.text.includes('{ "name": "Work" }'),
@@ -1830,6 +1876,202 @@ test("the accounts command: add with an already-configured name steers the accou
     }
   } finally {
     _setLoginDeps(undefined)
+  }
+})
+
+test("the accounts command: add with --copy-login copies the original store BEFORE the guided sign-in and steers the real outcome", async () => {
+  const { _setLoginDeps, _setCopyDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
+  const { originalStorePath } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
+  const order = []
+  const copies = []
+  const launches = []
+  const source = originalStorePath()
+  _setCopyDeps({
+    exists: async (path) => {
+      order.push(`copy:exists:${path === source ? "source" : "target"}`)
+      return path === source
+    },
+    read: async (path) => {
+      order.push("copy:read")
+      assert.equal(path, source, "only the original store is ever read")
+      return Buffer.from("ORIGINAL-LOGIN")
+    },
+    write: async (path, bytes) => {
+      order.push("copy:write")
+      copies.push({ kind: "write", path, bytes })
+    },
+    rename: async (from, to) => {
+      order.push("copy:rename")
+      copies.push({ kind: "rename", from, to })
+    },
+  })
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 50,
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env) => {
+      order.push("launch")
+      launches.push({ argv, env })
+      await new Promise(() => {})
+    },
+    read: async () => "EMPTY-STORE",
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "add Studio --copy-login" },
+        delivery: "steer",
+      })
+      const steered = ctx.calls.prompts[0]
+      assert.ok(
+        steered.text.includes("The --copy-login copy succeeded"),
+        "the steer reports the REAL copy outcome inline, got:\n" + steered.text,
+      )
+      assert.ok(
+        steered.text.includes(`into the new account's own store at ${STORE_STUDIO}`),
+        "the outcome names the new account's own store",
+      )
+      assert.ok(
+        steered.text.includes("never modified, moved or deleted"),
+        "the read-only promise rides the outcome line",
+      )
+      assert.equal(launches.length, 1, "the guided sign-in still launches after the copy")
+      assert.equal(
+        launches[0].env.VIBE_FILE_KEYRING_PATH,
+        STORE_STUDIO,
+        "the sign-in targets the new account's own store",
+      )
+      // The copy ran BEFORE the sign-in launch, and it landed ATOMICALLY: the
+      // bytes went to a temp file renamed onto the target, never the source.
+      const firstLaunch = order.indexOf("launch")
+      const lastCopy = Math.max(
+        order.lastIndexOf("copy:rename"),
+        order.lastIndexOf("copy:write"),
+        order.lastIndexOf("copy:read"),
+      )
+      assert.ok(lastCopy > -1, "the copy ran at all")
+      assert.ok(firstLaunch > lastCopy, `the copy runs BEFORE the sign-in launch, got: ${order.join(" -> ")}`)
+      const rename = copies.find((entry) => entry.kind === "rename")
+      assert.equal(rename.to, STORE_STUDIO, "the copy lands on the new account's own store")
+      assert.notEqual(rename.from, source, "the original store is never the rename target")
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+    _setCopyDeps(undefined)
+  }
+})
+
+test("the accounts command: add with --copy-login steers the real fs error and still launches the sign-in", async () => {
+  const { _setLoginDeps, _setCopyDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
+  const launches = []
+  _setCopyDeps({
+    exists: async () => {
+      throw new Error("EACCES: permission denied reading the original store")
+    },
+  })
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 50,
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env) => {
+      launches.push({ argv, env })
+      await new Promise(() => {})
+    },
+    read: async () => "EMPTY-STORE",
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "add Studio --copy-login" },
+        delivery: "steer",
+      })
+      const steered = ctx.calls.prompts[0]
+      assert.ok(
+        steered.text.includes("The --copy-login copy failed: EACCES: permission denied reading the original store"),
+        "the caught fs failure's REAL cause rides the steer (never masked)",
+      )
+      assert.equal(launches.length, 1, "a failed copy never blocks the guided sign-in")
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+    _setCopyDeps(undefined)
+  }
+})
+
+test("the accounts command: add WITHOUT the flag runs NO copy code at all (the idempotent path never copies either)", async () => {
+  const { _setLoginDeps, _setCopyDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
+  const copies = []
+  const launches = []
+  _setCopyDeps({
+    exists: async (path) => {
+      copies.push(path)
+      return false
+    },
+    read: async () => {
+      copies.push("read")
+      return Buffer.from("X")
+    },
+    write: async (path) => {
+      copies.push(path)
+    },
+    rename: async (from, to) => {
+      copies.push({ from, to })
+    },
+  })
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 50,
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env) => {
+      launches.push({ argv, env })
+    },
+    read: async () => "UNCHANGED",
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      // A new name WITHOUT the flag: no copy code may run at all.
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "add Studio" },
+        delivery: "steer",
+      })
+      let steered = ctx.calls.prompts[0]
+      assert.ok(!steered.text.includes("--copy-login"), "no copy wording appears without the flag")
+      assert.equal(copies.length, 0, "no copy code ran at all without the flag")
+      assert.equal(launches.length, 1, "the sign-in launches on the plain add path")
+      // The idempotent path WITH the flag: the copy is skipped there too.
+      copies.length = 0
+      launches.length = 0
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "add work --copy-login" },
+        delivery: "steer",
+      })
+      steered = ctx.calls.prompts.at(-1)
+      assert.ok(steered.text.includes("already configured"), "the idempotent path is recognized")
+      assert.equal(copies.length, 0, "the idempotent path skips the copy entirely")
+      assert.equal(launches.length, 0, "the idempotent path does not launch the sign-in")
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+    _setCopyDeps(undefined)
   }
 })
 
@@ -2035,11 +2277,7 @@ test("the accounts command: login with a named account launches the guided sign-
       )
       const env = launches[0].env
       assert.equal(env.VIBE_CLI_OIDC_ENABLED, "1")
-      assert.equal(
-        env.PYTHON_KEYRING_BACKEND,
-        "vibe_file_keyring.FileKeyring",
-        "the file keyring is selected (bug #841)",
-      )
+      assert.equal(env.PYTHON_KEYRING_BACKEND, "vibe_file_keyring.FileKeyring", "the file keyring is selected")
       assert.ok(
         (env.PYTHONPATH ?? "").includes("dist"),
         "the keyring backend is importable from the runtime's compiled dist directory",
@@ -2057,7 +2295,7 @@ test("the accounts command: login with a named account launches the guided sign-
   }
 })
 
-test("the accounts command: login with the main account onboards into the original store (no VIBE_FILE_KEYRING_PATH)", async () => {
+test("the accounts command: login with the formerly-default name writes into that account's OWN store", async () => {
   const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   let reads = 0
   const launches = []
@@ -2081,16 +2319,33 @@ test("the accounts command: login with the main account onboards into the origin
         prompt: { text: "login Mistral Vibe" },
         delivery: "steer",
       })
-      assert.match(ctx.calls.prompts[0].text, /main account/, "the main account is named")
+      // ALL-NAMED: every account gets the same named-account steer - the login
+      // is written DIRECTLY to the account's own store, never the original one.
+      assert.match(
+        ctx.calls.prompts[0].text,
+        /Adding "Mistral Vibe"\./,
+        "the uniform named-account wording names the account",
+      )
+      assert.ok(
+        ctx.calls.prompts[0].text.includes("written DIRECTLY to"),
+        "the steer says the login is written directly to the account's own store",
+      )
+      assert.ok(
+        !/original ~\/\.vibe store|the original/.test(ctx.calls.prompts[0].text),
+        "no original-store wording exists anywhere",
+      )
       await poll(() => ctx.calls.prompts.length >= 3, { timeoutMs: 10_000 })
-      assert.ok(ctx.calls.prompts[1].text.includes(authUrl), "the auth URL is relayed for the main account too")
-      assert.match(ctx.calls.prompts.at(-1).text, /logged in/, "the main account completes")
+      assert.ok(ctx.calls.prompts[1].text.includes(authUrl), "the auth URL is relayed for this account too")
+      assert.match(ctx.calls.prompts.at(-1).text, /added/, "the account completes with the uniform wording")
       assert.equal(launches.length, 1)
-      assert.equal(launches[0].env.VIBE_FILE_KEYRING_PATH, undefined, "the main account logs into the ORIGINAL store")
+      assert.ok(
+        (launches[0].env.VIBE_FILE_KEYRING_PATH ?? "").includes("file_keyring.mistral-vibe.json"),
+        "the login writes into the account's OWN store (file_keyring.mistral-vibe.json)",
+      )
       assert.equal(
         launches[0].env.PYTHON_KEYRING_BACKEND,
         "vibe_file_keyring.FileKeyring",
-        "the #841 fix applies to the main account too",
+        "the file-keyring backend applies to every account alike",
       )
     } finally {
       await teardown()
@@ -2219,7 +2474,7 @@ test("the accounts command: a failed guided login steers the real cause and chan
   }
 })
 
-test("the accounts command: a failed guided login steers the real cause and changes nothing (main account)", async () => {
+test("the accounts command: a failed guided login steers the real cause and changes nothing (the uniform failure label)", async () => {
   const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   _setLoginDeps({
     pollMs: 1,
@@ -2239,10 +2494,12 @@ test("the accounts command: a failed guided login steers the real cause and chan
         delivery: "steer",
       })
       await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
+      // ALL-NAMED: one uniform failure label - the same wording for every
+      // account, no per-account branch anywhere.
       assert.match(
         ctx.calls.prompts.at(-1).text,
-        /The login for "Mistral Vibe" failed: spawn exploded\. Nothing was changed\./,
-        "the main account's real cause and the no-change guarantee steer together",
+        /The onboarding for "Mistral Vibe" failed: spawn exploded\. Nothing was changed\./,
+        "the uniform failure label carries the real cause and the no-change guarantee",
       )
     } finally {
       await teardown()
@@ -2253,6 +2510,84 @@ test("the accounts command: a failed guided login steers the real cause and chan
   }
 })
 
+test("the accounts command: the login verb rejects --copy-login with a clear usage message and never launches", async () => {
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
+  const launches = []
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 20,
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env) => {
+      launches.push({ argv, env })
+    },
+    read: async () => "UNCHANGED",
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "login Work --copy-login" },
+        delivery: "steer",
+      })
+      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+      const steered = ctx.calls.prompts[0]
+      assert.ok(
+        steered.text.includes("The --copy-login flag belongs to the add verb"),
+        "the rejection names the flag's own verb, got:\n" + steered.text,
+      )
+      assert.ok(
+        steered.text.includes("/opencode-mistral-vibe:accounts add <name> [--copy-login]"),
+        "the rejection shows the add verb's flag shape",
+      )
+      assert.ok(
+        steered.text.includes("/opencode-mistral-vibe:accounts login <name>"),
+        "the rejection points at the login verb's real shape",
+      )
+      await sleep(50)
+      assert.equal(ctx.calls.prompts.length, 1, "no follow-up steer arrives")
+      assert.equal(launches.length, 0, "the rejected flag never launches the guided sign-in")
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+  }
+})
+
+test("source pin: copyOriginalStoreOnce's only production call site is the add verb's --copy-login flag branch", async () => {
+  const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8")
+  const calls = [...source.matchAll(/copyOriginalStoreOnce\(/g)]
+  assert.equal(calls.length, 1, "exactly one production call site of copyOriginalStoreOnce in src/index.ts")
+  const callAt = calls[0].index
+  const addAt = source.indexOf('parsed.verb === "add"')
+  const removeAt = source.indexOf('parsed.verb === "remove"')
+  assert.ok(addAt > -1 && removeAt > -1, "the add and remove verb branches exist in the wiring")
+  assert.ok(
+    addAt < callAt && callAt < removeAt,
+    "the call site lives inside the add verb's branch (before the remove branch)",
+  )
+  const guardAt = source.indexOf("if (parsed.copyLogin)")
+  assert.ok(
+    guardAt > addAt && guardAt < callAt,
+    "the call is guarded by the parsed.copyLogin flag between the branch start and the call",
+  )
+})
+
+test("source pin: src/index.ts carries no .main property access outside comments", async () => {
+  const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8")
+  // Strip comments (block, then line): only code remains, and no main
+  // special case may survive in it.
+  const stripped = source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((line) => line.replace(/\/\/.*$/, ""))
+    .join("\n")
+  assert.ok(!/\.main\b/.test(stripped), "the all-named index.ts never reads a main flag - no account is ever special")
+})
+
 // --- credential-death DETECTION (plan-credential-death-toast, index surface) ---
 // The refresh's probe failure must, beyond the existing honest needs_auth
 // status, RECORD the death in the shared "credential-death" store (per-account
@@ -2261,7 +2596,10 @@ test("the accounts command: a failed guided login steers the real cause and chan
 
 test("a credential-death probe failure lands needs_auth AND records the death in the credential-death store", async () => {
   process.env.FAKE_BRIDGE_SCENARIO = "credential-dead"
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     await poll(() => ctx.calls.status.some((entry) => entry.status !== undefined), {
@@ -2295,7 +2633,10 @@ test("a credential-death probe failure lands needs_auth AND records the death in
 
 test("a subsequent healthy probe clears the recorded credential death", async () => {
   process.env.FAKE_BRIDGE_SCENARIO = "credential-dead"
-  const ctx = mockContext({ connection: CONNECTION })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
   const teardown = await plugin.setup(ctx)
   try {
     await poll(() => ctx.calls.storageSet.some((entry) => entry.key === "credential-death"), {

@@ -1,7 +1,5 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { homedir } from "node:os"
-import { join } from "node:path"
 
 // The status, refresh-summary and models builders (plan-visibility-commands.md T1):
 // every test runs offline through injected deps - no real state, no spawns, no
@@ -79,8 +77,19 @@ const autoWith = (overrides = {}) => ({
   ...overrides,
 })
 
+// ALL-NAMED fixtures: every account carries its own namespace and its own
+// credential store; there is no main flag anywhere. The id mirrors the
+// runtime's accountId rule (an already-prefixed slug is not double-prefixed).
+const namedAccount = (name, slug, overrides = {}) => ({
+  name,
+  id: slug.startsWith("mistral-vibe") ? slug : `mistral-vibe-${slug}`,
+  namespace: slug,
+  credentials: `C:/vibe/file_keyring.${slug}.json`,
+  ...overrides,
+})
+
 const deps = (overrides = {}) => ({
-  accounts: async () => [{ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }],
+  accounts: async () => [namedAccount("Mistral Vibe", "mistral-vibe")],
   catalog: async () => catalogRaw("cache", THREE),
   connection: async () => ({ id: "cred_test" }),
   autoState: () =>
@@ -103,9 +112,9 @@ test("every account line: connected with counts, not connected, and a failed con
   const data = await collectStatus(
     deps({
       accounts: async () => [
-        { name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined },
-        { name: "Work", id: "mistral-vibe-work", main: false, credentials: "C:/vibe/file_keyring.work.json" },
-        { name: "Broken", id: "mistral-vibe-broken", main: false, credentials: undefined },
+        namedAccount("Mistral Vibe", "mistral-vibe"),
+        namedAccount("Work", "work"),
+        namedAccount("Broken", "broken"),
       ],
       connection: async (id) => {
         if (id === "mistral-vibe-work") return undefined
@@ -116,7 +125,7 @@ test("every account line: connected with counts, not connected, and a failed con
   )
   const message = buildStatusMessage(data)
   assert.ok(message.startsWith(HEADER_STATUS), `the header opens the message, got:\n${message}`)
-  assert.ok(message.includes('Account "Mistral Vibe" (mistral-vibe, main): connected'))
+  assert.ok(message.includes('Account "Mistral Vibe" (mistral-vibe): connected'))
   assert.ok(message.includes("  Models: 2/3 authenticated"))
   assert.ok(message.includes('Account "Work" (mistral-vibe-work): not connected'))
   assert.ok(
@@ -124,6 +133,10 @@ test("every account line: connected with counts, not connected, and a failed con
       'Account "Broken" (mistral-vibe-broken): connection status unavailable (real cause: integration read failed)',
     ),
     "a failed connection read renders its real cause inline",
+  )
+  assert.ok(
+    !message.includes(", main"),
+    "no account renders a ', main' label - every account renders uniformly by name",
   )
   assert.ok(message.endsWith(FOOTER_STATUS), "the auto-provider footer closes the message")
 })
@@ -207,11 +220,11 @@ test("catalog source lines: remote/cache/local per account, not recorded, and th
     await collectStatus(
       deps({
         accounts: async () => [
-          { name: "A", id: "mistral-vibe-a", main: true, credentials: undefined },
-          { name: "B", id: "mistral-vibe-b", main: false, credentials: "C:/vibe/w.json" },
-          { name: "C", id: "mistral-vibe-c", main: false, credentials: "C:/vibe/c.json" },
-          { name: "D", id: "mistral-vibe-d", main: false, credentials: "C:/vibe/d.json" },
-          { name: "E", id: "mistral-vibe-e", main: false, credentials: "C:/vibe/e.json" },
+          { name: "A", id: "mistral-vibe-a", namespace: "a", credentials: "C:/vibe/file_keyring.a.json" },
+          { name: "B", id: "mistral-vibe-b", namespace: "b", credentials: "C:/vibe/file_keyring.b.json" },
+          { name: "C", id: "mistral-vibe-c", namespace: "c", credentials: "C:/vibe/file_keyring.c.json" },
+          { name: "D", id: "mistral-vibe-d", namespace: "d", credentials: "C:/vibe/file_keyring.d.json" },
+          { name: "E", id: "mistral-vibe-e", namespace: "e", credentials: "C:/vibe/file_keyring.e.json" },
         ],
         catalog: async (id) => {
           if (id === "mistral-vibe-a") return catalogRaw("remote", THREE)
@@ -278,7 +291,7 @@ test("the health sections follow the runtime line in the fixed probe order, ever
     "Version gate:",
     `mistral-vibe version: ${PIN} (compatible with the pinned ${GATE} gate)`,
     "Credential stores (existence and JSON readability only - the content is never read or shown):",
-    `Mistral Vibe (mistral-vibe, main): store ${join(homedir(), ".vibe", "file_keyring.json")} exists-readable`,
+    `Mistral Vibe (mistral-vibe): store C:/vibe/file_keyring.mistral-vibe.json exists-readable`,
     "Keyring backend (module import only - no store is opened):",
     "vibe_file_keyring under C:/runtime/Scripts/python.exe: loadable",
     "Bridge probes (one zero-spend probe request per account - never a completion):",
@@ -342,10 +355,7 @@ test("the models sections: per-account heads, cost lines from the live price sna
   const message = buildModelsMessage(
     await collectModels(
       deps({
-        accounts: async () => [
-          { name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined },
-          { name: "Work", id: "mistral-vibe-work", main: false, credentials: "C:/vibe/file_keyring.work.json" },
-        ],
+        accounts: async () => [namedAccount("Mistral Vibe", "mistral-vibe"), namedAccount("Work", "work")],
         catalog: async (id) =>
           id === "mistral-vibe"
             ? catalogRaw("remote", [
@@ -440,10 +450,16 @@ test("an accounts-read failure and an empty account list render honestly in the 
   assert.ok(failed.includes("Catalog sources: unavailable (real cause: accounts exploded)"))
   assert.ok(failed.endsWith(FOOTER_STATUS))
   const empty = buildStatusMessage(await collectStatus(deps({ accounts: async () => [] })))
-  assert.ok(empty.includes("Accounts: no accounts are configured"))
-  assert.ok(empty.includes("Catalog sources: no accounts are configured"))
+  assert.ok(
+    empty.includes("Accounts: 0 accounts configured - add one with /opencode-mistral-vibe:accounts add <name>"),
+    `the zero-accounts state renders the clear empty-state line with the add pointer, got:\n${empty}`,
+  )
+  assert.ok(empty.includes("Catalog sources: none (0 accounts configured)"))
+  assert.ok(!empty.includes("no accounts are configured"), "the vague zero-state wording is gone from status")
   const emptyModels = buildModelsMessage(await collectModels(deps({ accounts: async () => [] })))
-  assert.ok(emptyModels.includes("Accounts: no accounts are configured"))
+  assert.ok(
+    emptyModels.includes("Accounts: 0 accounts configured - add one with /opencode-mistral-vibe:accounts add <name>"),
+  )
   const failedModels = buildModelsMessage(
     await collectModels(
       deps({
@@ -460,24 +476,28 @@ test("an accounts-read failure and an empty account list render honestly in the 
 // (10) the seam restore
 test("_setStatusDeps(undefined) restores the production defaults; an explicit deps reader wins over the seam", async () => {
   _setStatusDeps({
-    accounts: async () => [{ name: "Seamed", id: "mistral-vibe-seamed", main: false, credentials: undefined }],
+    accounts: async () => [namedAccount("Seamed", "seamed")],
     catalog: async () => catalogRaw("cache", THREE),
     connection: async () => ({ id: "cred_seam" }),
     autoState: () => autoWith({ budget: { remaining: 9, fetchedAt: NOW, currency: "EUR" } }),
     auto: () => ({ namespace: "auto" }),
     python: async () => "C:/seam/python.exe",
     managed: () => undefined,
+    store: async () => ({ state: "exists-readable" }),
     prices: () => ({ "seam-model": { input: 1, output: 2, cache: { read: 0.1, write: 0 } } }),
     now: () => NOW,
   })
   const seeded = buildStatusMessage(await collectStatus({}))
   assert.ok(seeded.includes('Account "Seamed" (mistral-vibe-seamed): connected'), "the seam feed drives the message")
   assert.ok(seeded.includes("interpreter C:/seam/python.exe"), "the seam python reader drives the runtime line")
-  const explicit = buildStatusMessage(await collectStatus(deps()))
+  // (f) the seam's account carries its own concrete store path; the status's
+  // store section renders exactly that path (no fallback, no main anywhere).
   assert.ok(
-    explicit.includes('Account "Mistral Vibe" (mistral-vibe, main): connected'),
-    "an explicit deps reader wins over the seam",
+    seeded.includes("Seamed (mistral-vibe-seamed): store C:/vibe/file_keyring.seamed.json exists-readable"),
+    `the store section reads the account's own credentials, got:\n${seeded}`,
   )
+  assert.ok(!seeded.includes(", main"), "no store section renders a ', main' label")
+  const explicit = buildStatusMessage(await collectStatus(deps()))
   assert.ok(!explicit.includes("Seamed"), "the seam must not leak into an explicit-deps collect")
   _setStatusDeps(undefined)
   const production = await collectStatus({})
@@ -496,7 +516,7 @@ test("_setStatusDeps(undefined) restores the production defaults; an explicit de
   )
   const productionModels = buildModelsMessage(
     await collectModels({
-      accounts: async () => [{ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }],
+      accounts: async () => [namedAccount("Mistral Vibe", "mistral-vibe")],
       catalog: async () =>
         catalogRaw("remote", [
           ["zai-glm-5-3-flash", true],
@@ -526,7 +546,7 @@ test("_setStatusDeps(undefined) restores the production defaults; an explicit de
   assert.equal(productionRefresh.auto.ok, false, "without the wiring the auto reader's real cause renders inline")
   assert.ok(productionRefresh.auto.cause.includes("supplied by the command wiring"))
   const partial = await collectStatus({
-    accounts: async () => [{ name: "Mistral Vibe", id: "mistral-vibe", main: true, credentials: undefined }],
+    accounts: async () => [namedAccount("Mistral Vibe", "mistral-vibe")],
   })
   assert.equal(partial.accounts.ok, true)
   const first = partial.accounts.value[0]
@@ -538,4 +558,21 @@ test("_setStatusDeps(undefined) restores the production defaults; an explicit de
   assert.match(partial.runtime.python.cause, /resolvePython/)
   assert.equal(partial.runtime.managed.ok, false, "the managed-runtime default names the wiring it needs")
   assert.match(partial.runtime.managed.cause, /managedRuntime\(runtimeBase\(\)\)/)
+})
+
+// (11) the all-named source guards: the main concept is gone from status.ts -
+// no originalStorePath fallback (every store probe reads account.credentials)
+// and no main field, copy or ", main" label anywhere.
+test("all-named source guards: status.ts carries no originalStorePath and no main special case", async () => {
+  const { readFileSync } = await import("node:fs")
+  const { fileURLToPath } = await import("node:url")
+  const source = readFileSync(fileURLToPath(new URL("../src/status.ts", import.meta.url)), "utf8")
+  assert.ok(
+    !source.includes("originalStorePath"),
+    "status.ts must not import or use originalStorePath - every account probes its own credentials",
+  )
+  assert.ok(
+    !/\bmain\b/.test(source),
+    "status.ts must carry no main special case (no field, no copy, no ', main' label)",
+  )
 })
