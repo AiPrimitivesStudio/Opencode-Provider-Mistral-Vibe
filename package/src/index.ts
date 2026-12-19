@@ -1,4 +1,5 @@
-import { Model, Plugin, Provider } from "@opencode/plugin"
+import { Credential, Model, Plugin, Provider } from "@opencode/plugin"
+import { stat } from "node:fs/promises"
 import { Schema } from "effect"
 import { BUDGET_TTL_MS, createAutoRouter, resetAutoState } from "@aiprimitivesstudio/mistral-vibe-runtime/auto"
 import { PACKAGE, VibeModel } from "./model.js"
@@ -106,6 +107,101 @@ const captureField = async <T>(read: () => Promise<T>): Promise<Field<T>> => {
     return { ok: true, value: await read() }
   } catch (error) {
     return { ok: false, cause: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+// --- the /connect card as a real OAuth login (connect.md decision) ---------
+
+/** How long the sign-in driver has to report its AUTH_URL before the flow fails honestly. */
+export const AUTH_URL_WAIT_MS = 60_000
+
+/** The oauth credential's re-verification window: opencode calls refresh, which re-stats the store. */
+export const CREDENTIAL_RENEW_MS = 60 * 60 * 1000
+
+const defaultStoreProbe = async (path: string): Promise<boolean> => {
+  try {
+    await stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+let storeProbe: (path: string) => Promise<boolean> = defaultStoreProbe
+
+/** Test seam: substitute the store-existence probe (undefined restores production). */
+export function _setStoreProbe(fn: ((path: string) => Promise<boolean>) | undefined) {
+  storeProbe = fn ?? defaultStoreProbe
+}
+
+/**
+ * The card's REAL oauth flow (never the `external` method, which records a
+ * fresh credential row per /connect click - the "Green 2"/"Green 3" stacking
+ * - and cannot sign anyone in). It launches the shipped headless OIDC driver
+ * (the same one `/opencode-mistral-vibe:accounts login` runs), relays the
+ * driver's AUTH_URL as the flow URL, and settles the authorization's callback
+ * when the account's store lands the credential. The real cause of any
+ * failure surfaces unmasked: the driver's own output, a launch that exits
+ * before reporting a URL, or the AUTH_URL bound.
+ */
+async function authorizeVibeLogin(account: Account) {
+  let settleUrl: (url: string) => void = () => {}
+  const url = new Promise<string>((resolve) => {
+    settleUrl = resolve
+  })
+  const completion = onboardLogin(account, { onAuthUrl: (value) => settleUrl(value) })
+  // The driver's failure must win the race: a rejected launch would otherwise
+  // wait out the AUTH_URL bound with no cause shown. The loser of the race is
+  // silenced so it can never surface as an unhandled rejection.
+  const failed = completion.then(
+    () => {
+      throw new Error(
+        `The Vibe sign-in driver for "${account.name}" exited before reporting its authorization URL. ` +
+          `Check the plugin's diagnostics log at ~/.vibe/opencode-mistral-vibe-errors.log.`,
+      )
+    },
+    (error: unknown) => {
+      throw error
+    },
+  )
+  failed.catch(() => {})
+  const bound = new Promise<never>((_, reject) => {
+    const timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `The Vibe sign-in driver for "${account.name}" did not report its authorization URL within ` +
+              `${AUTH_URL_WAIT_MS / 1000}s. Check the plugin's diagnostics log at ~/.vibe/opencode-mistral-vibe-errors.log.`,
+          ),
+        ),
+      AUTH_URL_WAIT_MS,
+    )
+    timer.unref?.()
+  })
+  const authUrl = await Promise.race([url, failed, bound])
+  return {
+    url: authUrl,
+    instructions: `Sign in with the Mistral account for "${account.name}". The plugin stores the credential at ${account.credentials}.`,
+    mode: "auto" as const,
+    callback: completion.then((result) => {
+      if (result.status !== "completed")
+        throw new Error(
+          `The Vibe sign-in for "${account.name}" did not complete before the deadline; sign in again from ` +
+            `/connect or /opencode-mistral-vibe:accounts login ${account.name}.`,
+        )
+      // The credential value is a POINTER, never the secret: the real OIDC
+      // tokens live sealed in the account's keyring store and the bridge reads
+      // them per request. opencode keeps ONE oauth row per integration.
+      const credential: Credential.OAuth = {
+        type: "oauth",
+        methodID: "vibe-login" as Credential.OAuth["methodID"],
+        refresh: `vibe-keyring:${account.namespace}`,
+        access: "vibe-oidc",
+        expires: Date.now() + CREDENTIAL_RENEW_MS,
+        metadata: { account: account.name, store: account.credentials },
+      }
+      return credential
+    }),
   }
 }
 
@@ -227,15 +323,27 @@ export default Plugin.define({
     await ctx.integration.transform((editor) => {
       for (const account of config.accounts) {
         editor.update(account.id, (integration) => {
-          integration.name = account.name
+          // The card reads as an ACCOUNT of the one Mistral Vibe provider:
+          // one provider, N accounts, never N providers.
+          integration.name = `Mistral Vibe · ${account.name}`
         })
         editor.method.update({
           integrationID: account.id,
           method: {
             id: "vibe-login",
-            type: "external",
-            label: `Use Vibe login (/opencode-mistral-vibe:accounts login ${account.name})`,
+            type: "oauth",
+            label: `Sign in to Mistral Vibe (${account.name})`,
           },
+          authorize: () => authorizeVibeLogin(account),
+          refresh: async (credential) => {
+            if (!(await storeProbe(account.credentials)))
+              throw new Error(
+                `The Vibe credential store for "${account.name}" is missing (${account.credentials}). ` +
+                  `Sign in again with /opencode-mistral-vibe:accounts login ${account.name}.`,
+              )
+            return { ...credential, expires: Date.now() + CREDENTIAL_RENEW_MS }
+          },
+          label: () => account.name,
         })
       }
     })

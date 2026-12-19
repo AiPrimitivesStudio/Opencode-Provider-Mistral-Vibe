@@ -39,7 +39,7 @@ Upgrading from an earlier version of this plugin? Every account is now a named a
 
 ### 3. Pick a model and go
 
-`/connect` -> **Mistral Vibe** -> **Use Vibe login** -> pick a model in `/models`. (The connection badge may lag one refresh; reconnecting once clears it sooner.)
+Sign in: `/connect` -> **Mistral Vibe · <Account>** -> **Sign in to Mistral Vibe** (the card runs the same headless Vibe login as `/opencode-mistral-vibe:accounts login <name>`), then pick a model in `/models`. The card is one ACCOUNT of the single **Mistral Vibe** provider - never connect the built-in **Mistral** provider, which is a different thing and would add a second Mistral entry.
 
 ### 4. More (optional)
 

@@ -265,7 +265,16 @@ jobs:
             exit 1
           fi
 
-          expected="$(cd "$GITHUB_WORKSPACE" && node -p "require('./package/package.json').version")"
+          # The expectation must come from the ref that was actually
+          # installed, NOT from the checkout: on a pull request the checkout
+          # is the merge ref, whose package.json legitimately differs from
+          # the head branch's whenever a release landed on main after the
+          # branch was cut (the merge keeps main's bumped version; the
+          # installed branch still carries the old one).
+          ref_pkg="$RUNNER_TEMP/installed-ref-package.json"
+          git -C "$GITHUB_WORKSPACE" fetch --quiet --depth 1 origin "+refs/heads/$REF:refs/remotes/origin/$REF"
+          git -C "$GITHUB_WORKSPACE" show "origin/$REF:package/package.json" > "$ref_pkg"
+          expected="$(node -p "require(process.argv[1]).version" "$ref_pkg")"
           installed_json="$(find "$XDG_DATA_HOME" "$XDG_CACHE_HOME" -type f -path '*@aiprimitivesstudio/opencode-mistral-vibe/package.json' 2>/dev/null | head -n 1)"
           if [ -z "$installed_json" ]; then
             echo "the installed plugin's package.json was not found under the isolated XDG data/cache area" >&2
