@@ -41,7 +41,11 @@ import {
   type CredentialDeathState,
   type CredentialDeps,
 } from "./credential.js"
-import { copyOriginalStoreOnce, onboardLogin } from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
+import {
+  copyOriginalStoreOnce,
+  ensureSealingKey,
+  onboardLogin,
+} from "@aiprimitivesstudio/mistral-vibe-runtime/accounts"
 import { buildReportMessage, collectReport, type AccountReport, type Field } from "./report.js"
 import { buildHelpMessage } from "./help.js"
 import {
@@ -97,6 +101,23 @@ const intervalRegistrar: CatalogTickRegistrar = (callback, ms) => {
 let catalogTick: CatalogTickRegistrar = intervalRegistrar
 export function _setCatalogTick(substitute: CatalogTickRegistrar | undefined): void {
   catalogTick = substitute ?? intervalRegistrar
+}
+
+/**
+ * The split-store repair the refresh runs before every probe: an account store
+ * that carries sealed OIDC tokens must also carry the key that sealed them,
+ * otherwise Vibe's unseal answers None and the catalog silently collapses to
+ * one unauthenticated model. The runtime's ensureSealingKey copies ONLY the
+ * missing key entry in (read-only source, atomic write); an already-whole
+ * store is left untouched.
+ */
+const defaultSealHeal = (target: string) => ensureSealingKey(target)
+
+// Test seam (the _set* pattern): the repair reads and writes real stores under
+// ~/.vibe, so the unit suite substitutes it. `undefined` restores production.
+let sealHeal: (target: string) => Promise<unknown> = defaultSealHeal
+export function _setSealHeal(substitute: ((target: string) => Promise<unknown>) | undefined): void {
+  sealHeal = substitute ?? defaultSealHeal
 }
 
 // A per-read Field capture for the report command: every read failure is kept
@@ -379,6 +400,30 @@ export default Plugin.define({
     const doRefresh = async (account: Account) => {
       const connection = await ctx.integration.connection.active(account.id)
       if (!connection) return
+      // Repair the account's store BEFORE the probe: a store that carries
+      // sealed tokens without the key that sealed them unseals to None, and
+      // the probe would collapse to one unauthenticated model with no cause
+      // shown. The repair's own failure (an unreadable store) is reported
+      // verbatim, with the way out, and skips the probe - a probe against a
+      // store that could not be repaired would only restate the symptom.
+      const repair = await sealHeal(account.credentials).then(
+        () => undefined,
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      )
+      if (abort.signal.aborted) return
+      if (repair !== undefined) {
+        await ctx.integration.connection.status({
+          integrationID: account.id,
+          connection,
+          status: {
+            status: "needs_auth",
+            message:
+              `The credential store for "${account.name}" could not be repaired: ${repair} ` +
+              `Sign in again with /opencode-mistral-vibe:accounts login ${account.name}.`,
+          },
+        })
+        return
+      }
       const problem = await run(
         { type: "probe" },
         (event) => {

@@ -18,7 +18,14 @@ configure({
   config: resolveConfig({ python: vibePython() }),
 })
 
-const plugin = (await import("../src/index.ts")).default
+const { default: plugin, _setSealHeal } = await import("../src/index.ts")
+const { _setSealingKeyDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
+// Every setup() in this suite heals each account's store before probing it.
+// The DEFAULT heal reads and writes real stores under ~/.vibe, so the suite
+// pins a no-op one here (test portability: no unit test ever touches the real
+// stores). The "the default repair is the runtime's sealing-key heal" test
+// restores the real heal against the runtime's own fs seam instead.
+_setSealHeal(async () => ({ status: "no-store" }))
 const { autoState, recordBudget, resetAutoState } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
 const { REQUIRED_VIBE_VERSION } = await import("@aiprimitivesstudio/mistral-vibe-runtime/runtime")
 
@@ -291,6 +298,89 @@ test("refresh surfaces bridge probe failures on the connection status", async ()
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the startup refresh repairs the account store before probing it", async () => {
+  const healed = []
+  _setSealHeal(async (target) => {
+    healed.push(target)
+    return { status: "present" }
+  })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(() => ctx.calls.reloads >= 1, { timeoutMs: 10_000, intervalMs: 25, label: "the startup refresh" })
+    assert.deepEqual(
+      healed,
+      [resolveConfig({ accounts: [{ name: "Mistral Vibe" }] }).accounts[0].credentials],
+      "the refresh must heal the account's own store, before the probe",
+    )
+    assert.equal(ctx.calls.status.at(-1).status, undefined, "a repaired store leaves the connection healthy")
+  } finally {
+    await teardown()
+    _setSealHeal(async () => ({ status: "no-store" }))
+  }
+})
+
+test("a store repair failure surfaces its real cause and skips the probe", async () => {
+  _setSealHeal(async () => {
+    throw new Error("The keyring store could not be read: C:/tmp/file_keyring.green.json")
+  })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(() => ctx.calls.status.some((entry) => entry.status !== undefined), {
+      timeoutMs: 10_000,
+      intervalMs: 25,
+      label: "the repair failure status",
+    })
+    const status = ctx.calls.status.at(-1).status
+    assert.equal(status.status, "needs_auth")
+    assert.match(
+      status.message,
+      /could not be read: C:\/tmp\/file_keyring\.green\.json/,
+      "the repair's real cause must reach the user verbatim (never a generic mask)",
+    )
+    assert.match(status.message, /accounts login Mistral Vibe/, "the failure must name the way out")
+    assert.equal(ctx.calls.reloads, 0, "no probe may run against a store that could not be repaired")
+  } finally {
+    await teardown()
+    _setSealHeal(async () => ({ status: "no-store" }))
+  }
+})
+
+test("the default repair is the runtime's sealing-key heal", async () => {
+  _setSealHeal(undefined)
+  const probed = []
+  _setSealingKeyDeps({
+    exists: async (path) => {
+      probed.push(path)
+      return false
+    },
+  })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(() => ctx.calls.reloads >= 1, { timeoutMs: 10_000, intervalMs: 25, label: "the startup refresh" })
+    assert.deepEqual(
+      probed,
+      [resolveConfig({ accounts: [{ name: "Mistral Vibe" }] }).accounts[0].credentials],
+      "the default heal must be ensureSealingKey, aimed at the account's own store",
+    )
+  } finally {
+    await teardown()
+    _setSealingKeyDeps(undefined)
+    _setSealHeal(async () => ({ status: "no-store" }))
   }
 })
 
