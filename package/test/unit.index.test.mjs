@@ -147,7 +147,8 @@ test("setup registers the provider, integration and sdk hook, then refreshes", a
   try {
     assert.equal(ctx.calls.providerAdd.info.name, "Mistral Vibe")
     assert.equal(ctx.calls.integrationUpdate.id, "mistral-vibe")
-    assert.equal(ctx.calls.integrationUpdate.target.name, "Mistral Vibe")
+    // Every card reads as an ACCOUNT of the one provider (connect.md decision).
+    assert.equal(ctx.calls.integrationUpdate.target.name, "Mistral Vibe · Mistral Vibe")
     assert.equal(ctx.calls.methodUpdate.integrationID, "mistral-vibe")
     assert.equal(ctx.calls.hooks.length, 1)
     // The startup refresh is fire-and-forget: the probe lands shortly after
@@ -2663,6 +2664,134 @@ test("a subsequent healthy probe clears the recorded credential death", async ()
     assert.ok(cleared, "the account's death entry must be gone after a healthy probe")
     assert.equal(ctx.calls.status.at(-1).status, undefined, "the healthy probe reports the authenticated state again")
   } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+// --- the /connect card as a real OAuth login (connect.md decision 2026-12-19) ---
+// Each account's card must: read as an ACCOUNT of the one provider, carry a
+// real oauth method (authorize/refresh/label - never the `external` method
+// that stacked a credential row per click), relay the headless driver's URL
+// and resolve the oauth credential when the store lands the sign-in.
+
+test("the account card reads as an account of the one provider and registers a real oauth login", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    assert.deepEqual(
+      ctx.calls.integrationUpdates.map((entry) => entry.target.name),
+      ["Mistral Vibe \u00b7 A", "Mistral Vibe \u00b7 B"],
+      "cards read as accounts of one provider, not as providers",
+    )
+    const method = ctx.calls.methodUpdate
+    assert.equal(method.integrationID, "mistral-vibe-b")
+    assert.equal(method.method.type, "oauth", "a real oauth method, never the stacking external one")
+    assert.equal(method.method.id, "vibe-login")
+    assert.equal(typeof method.authorize, "function")
+    assert.equal(typeof method.refresh, "function")
+    assert.equal(typeof method.label, "function")
+    assert.equal(method.label(), "B", "the credential label is the stable account name")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the card's authorize relays the driver URL and resolves the oauth credential", async () => {
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
+  let reads = 0
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 2000,
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env, onAuthUrl) => {
+      onAuthUrl("https://auth.mistral.example/session/abc")
+    },
+    read: async () => (reads++ === 0 ? "BEFORE" : "AFTER"),
+  })
+  try {
+    const ctx = mockContext({
+      connection: CONNECTION,
+      options: { python: vibePython(), accounts: [{ name: "A" }] },
+    })
+    const teardown = await plugin.setup(ctx)
+    try {
+      const authorization = await ctx.calls.methodUpdate.authorize({})
+      assert.equal(authorization.url, "https://auth.mistral.example/session/abc")
+      assert.equal(authorization.mode, "auto")
+      assert.equal(typeof authorization.instructions, "string")
+      assert.ok(authorization.instructions.includes("A"), "the instructions name the account")
+      const credential = await authorization.callback
+      assert.equal(credential.type, "oauth")
+      assert.equal(credential.methodID, "vibe-login")
+      assert.equal(credential.metadata.account, "A")
+      assert.equal(credential.metadata.store, join(homedir(), ".vibe", "file_keyring.a.json"))
+      assert.ok(credential.expires > Date.now(), "the credential carries a future re-verification time")
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+  }
+})
+
+test("the card's authorize surfaces a failed driver with its real cause", async () => {
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 2000,
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async () => {
+      throw new Error("driver exploded: invalid client id")
+    },
+    read: async () => "SAME",
+  })
+  try {
+    const ctx = mockContext({
+      connection: CONNECTION,
+      options: { python: vibePython(), accounts: [{ name: "A" }] },
+    })
+    const teardown = await plugin.setup(ctx)
+    try {
+      await assert.rejects(ctx.calls.methodUpdate.authorize({}), /driver exploded: invalid client id/)
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+  }
+})
+
+test("the card's refresh re-verifies the store and names it honestly when gone", async () => {
+  const { _setStoreProbe } = await import("../src/index.ts")
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const refresh = ctx.calls.methodUpdate.refresh
+    const credential = {
+      type: "oauth",
+      methodID: "vibe-login",
+      refresh: "vibe-keyring:a",
+      access: "vibe-oidc",
+      expires: 1,
+      metadata: { account: "A" },
+    }
+    _setStoreProbe(async () => true)
+    const renewed = await refresh(credential)
+    assert.ok(renewed.expires > Date.now(), "a live store extends the re-verification time")
+    _setStoreProbe(async () => false)
+    await assert.rejects(refresh(credential), /file_keyring\.a\.json/)
+  } finally {
+    _setStoreProbe(undefined)
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
   }
