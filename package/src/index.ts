@@ -154,7 +154,7 @@ async function authorizeVibeLogin(account: Account) {
   // wait out the AUTH_URL bound with no cause shown. The loser of the race is
   // silenced so it can never surface as an unhandled rejection.
   const failed = completion.then(
-    (result) => {
+    () => {
       throw new Error(
         `The Vibe sign-in driver for "${account.name}" exited before reporting its authorization URL. ` +
           `Check the plugin's diagnostics log at ~/.vibe/opencode-mistral-vibe-errors.log.`,
