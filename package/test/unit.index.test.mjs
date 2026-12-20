@@ -345,7 +345,7 @@ test("a store repair failure surfaces its real cause and skips the probe", async
     assert.equal(status.status, "needs_auth")
     assert.match(
       status.message,
-      /could not be read: C:\/tmp\/file_keyring\.green\.json/,
+      /could not be read: C:\/tmp\/file_keyring\.gamma\.json/,
       "the repair's real cause must reach the user verbatim (never a generic mask)",
     )
     assert.match(status.message, /accounts login Mistral Vibe/, "the failure must name the way out")
@@ -689,7 +689,7 @@ test("setup registers ONE provider with account-namespaced model ids and ONE hoo
         ctx.calls.adds.find(
           (entry) =>
             entry.models.some((model) => model.id === "mistral-vibe/fake-model") &&
-            entry.models.some((model) => model.id === "work/fake-model"),
+            entry.models.some((model) => model.id === "alpha/fake-model"),
         ),
       {
         timeoutMs: 10_000,
@@ -709,9 +709,9 @@ test("setup registers ONE provider with account-namespaced model ids and ONE hoo
       !models.some((model) => model.id === "fake-model"),
       "no model id is ever unprefixed - every account is named",
     )
-    const work = models.find((model) => model.id === "work/fake-model")
-    assert.ok(work, "the named account's model is registered under its namespace")
-    assert.equal(work.name, "Fake Model (Work)", "the namespaced model carries the (Account) label")
+    const alpha = models.find((model) => model.id === "alpha/fake-model")
+    assert.ok(alpha, "the named account's model is registered under its namespace")
+    assert.equal(alpha.name, "Fake Model (Alpha)", "the namespaced model carries the (Account) label")
     const auto = models.find((model) => model.id === "auto/fake-model")
     assert.ok(auto, "the auto union is registered under the auto/ namespace")
     assert.equal(auto.name, "Fake Model (Auto)", "the auto model carries the (Auto) label")
@@ -1842,7 +1842,7 @@ test("the accounts command: a bare run steers ONE usage message listing all four
       ),
       "the usage lists all four verbs with the D1 arg shape, --copy-login on add",
     )
-    assert.ok(steered.text.includes("Configured accounts: Mistral Vibe, Work."), "the configured accounts are listed")
+    assert.ok(steered.text.includes("Configured accounts: Mistral Vibe, Alpha."), "the configured accounts are listed")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
@@ -1947,14 +1947,14 @@ test("the accounts command: add with an already-configured name steers the accou
     try {
       await command(ctx, "opencode-mistral-vibe:accounts").execute({
         sessionID: "ses_test",
-        prompt: { text: "add work" },
+        prompt: { text: "add alpha" },
         delivery: "steer",
       })
       assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
       const steered = ctx.calls.prompts[0]
       assert.ok(steered.text.includes("already configured"), "the idempotent path is recognized")
       assert.ok(
-        steered.text.includes("/opencode-mistral-vibe:accounts login Work"),
+        steered.text.includes("/opencode-mistral-vibe:accounts login Alpha"),
         "the steer points at the login verb for the configured name",
       )
       assert.ok(!steered.text.includes('{ "name"'), "the no-edit path carries no edit instruction")
@@ -2149,7 +2149,7 @@ test("the accounts command: add WITHOUT the flag runs NO copy code at all (the i
       launches.length = 0
       await command(ctx, "opencode-mistral-vibe:accounts").execute({
         sessionID: "ses_test",
-        prompt: { text: "add work --copy-login" },
+        prompt: { text: "add alpha --copy-login" },
         delivery: "steer",
       })
       steered = ctx.calls.prompts.at(-1)
@@ -2200,7 +2200,7 @@ test("the accounts command: remove with an unknown name steers the real cause wi
     assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
     const steered = ctx.calls.prompts[0]
     assert.ok(steered.text.includes('Unknown account "Ghost"'), "the real cause")
-    assert.ok(steered.text.includes("Configured accounts: Mistral Vibe, Work."), "the configured accounts are listed")
+    assert.ok(steered.text.includes("Configured accounts: Mistral Vibe, Alpha."), "the configured accounts are listed")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
@@ -2213,7 +2213,7 @@ test("the accounts command: remove with a found name steers the keep-by-default 
   try {
     await command(ctx, "opencode-mistral-vibe:accounts").execute({
       sessionID: "ses_test",
-      prompt: { text: "remove Work" },
+      prompt: { text: "remove Alpha" },
       delivery: "steer",
     })
     assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
@@ -2235,7 +2235,7 @@ test("the accounts command: remove with --delete-credentials steers the agent-si
   try {
     await command(ctx, "opencode-mistral-vibe:accounts").execute({
       sessionID: "ses_test",
-      prompt: { text: "remove Work --delete-credentials" },
+      prompt: { text: "remove Alpha --delete-credentials" },
       delivery: "steer",
     })
     assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
@@ -2256,7 +2256,7 @@ test("the accounts command: rename steers the named-account instruction with bot
   try {
     await command(ctx, "opencode-mistral-vibe:accounts").execute({
       sessionID: "ses_test",
-      prompt: { text: "rename Work Studio" },
+      prompt: { text: "rename Alpha Studio" },
       delivery: "steer",
     })
     assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
@@ -2271,7 +2271,7 @@ test("the accounts command: rename steers the named-account instruction with bot
     )
     assert.ok(steered.text.includes("mistral-vibe-alpha becomes mistral-vibe-studio"), "both account ids are named")
     assert.ok(
-      steered.text.includes("mistral-vibe/work/<model> becomes mistral-vibe/studio/<model>"),
+      steered.text.includes("mistral-vibe/alpha/<model> becomes mistral-vibe/studio/<model>"),
       "the namespace consequence is stated for the named account",
     )
     assert.ok(steered.text.includes(RELOAD_RESTART), "the pinned D3 reload/restart wording appears verbatim")
@@ -2287,7 +2287,7 @@ test("the accounts command: rename to an invalid new name steers the real cause"
   try {
     await command(ctx, "opencode-mistral-vibe:accounts").execute({
       sessionID: "ses_test",
-      prompt: { text: "rename Work auto" },
+      prompt: { text: "rename Alpha auto" },
       delivery: "steer",
     })
     assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
@@ -2347,7 +2347,7 @@ test("the accounts command: login with a named account launches the guided sign-
     try {
       await command(ctx, "opencode-mistral-vibe:accounts").execute({
         sessionID: "ses_test",
-        prompt: { text: "login Work" },
+        prompt: { text: "login Alpha" },
         delivery: "steer",
       })
       assert.ok(ctx.calls.prompts.length >= 1, "the command steers its guidance into the session")
@@ -2375,7 +2375,7 @@ test("the accounts command: login with a named account launches the guided sign-
       )
       assert.ok(
         (env.VIBE_FILE_KEYRING_PATH ?? "").includes("file_keyring.alpha.json"),
-        "the login writes DIRECTLY to the Work account's store",
+        "the login writes DIRECTLY to the Alpha account's store",
       )
     } finally {
       await teardown()
@@ -2506,14 +2506,18 @@ test("the accounts command: a timed-out login steers the timeout confirmation po
     try {
       await command(ctx, "opencode-mistral-vibe:accounts").execute({
         sessionID: "ses_test",
-        prompt: { text: "login Work" },
+        prompt: { text: "login Alpha" },
         delivery: "steer",
       })
       await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
-      assert.match(ctx.calls.prompts.at(-1).text, /Timed out waiting for the login for "Alpha"/, "the timeout is stated")
       assert.match(
         ctx.calls.prompts.at(-1).text,
-        /Run \/opencode-mistral-vibe:accounts login Work again when ready\./,
+        /Timed out waiting for the login for "Alpha"/,
+        "the timeout is stated",
+      )
+      assert.match(
+        ctx.calls.prompts.at(-1).text,
+        /Run \/opencode-mistral-vibe:accounts login Alpha again when ready\./,
         "the re-run pointer names the login verb",
       )
     } finally {
@@ -2541,7 +2545,7 @@ test("the accounts command: a failed guided login steers the real cause and chan
     try {
       await command(ctx, "opencode-mistral-vibe:accounts").execute({
         sessionID: "ses_test",
-        prompt: { text: "login Work" },
+        prompt: { text: "login Alpha" },
         delivery: "steer",
       })
       await poll(() => ctx.calls.prompts.length >= 2, { timeoutMs: 10_000 })
@@ -2619,7 +2623,7 @@ test("the accounts command: the login verb rejects --copy-login with a clear usa
     try {
       await command(ctx, "opencode-mistral-vibe:accounts").execute({
         sessionID: "ses_test",
-        prompt: { text: "login Work --copy-login" },
+        prompt: { text: "login Alpha --copy-login" },
         delivery: "steer",
       })
       assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")

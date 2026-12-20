@@ -192,13 +192,13 @@ test("the per-account store sections: every account probes its OWN credential fi
   assert.ok(
     message.includes("Mistral Vibe (mistral-vibe): store C:/vibe/file_keyring.mistral-vibe.json exists-readable"),
   )
-  assert.ok(message.includes("Work (mistral-vibe-alpha): store C:/vibe/file_keyring.alpha.json exists-readable"))
+  assert.ok(message.includes("Alpha (mistral-vibe-alpha): store C:/vibe/file_keyring.alpha.json exists-readable"))
   assert.ok(!message.includes(", main"), "no store section renders a ', main' label - every account renders uniformly")
   const mixed = buildStatusMessage(
     await collectStatus(
       deps({
         store: async (path) =>
-          path.endsWith(".work.json")
+          path.endsWith(".alpha.json")
             ? { state: "missing" }
             : {
                 state: "exists-unparseable",
@@ -252,7 +252,7 @@ test("probeBackend: a failing probe carries the real stderr, never a mask", asyn
 test("the bridge probe sits behind the seam: source, authenticated count, the no-catalog case and the failure cause", async () => {
   const message = buildStatusMessage(await collectStatus(deps()))
   assert.ok(message.includes("Mistral Vibe (mistral-vibe): probe ok: catalog cache, 2/3 models authenticated"))
-  assert.ok(message.includes("Work (mistral-vibe-alpha): probe ok: catalog cache, 2/3 models authenticated"))
+  assert.ok(message.includes("Alpha (mistral-vibe-alpha): probe ok: catalog cache, 2/3 models authenticated"))
   const noCatalog = buildStatusMessage(await collectStatus(deps({ bridge: async () => ({ catalog: undefined }) })))
   assert.ok(noCatalog.includes("Mistral Vibe (mistral-vibe): probe failed: the probe completed but emitted no catalog"))
   const boom = buildStatusMessage(

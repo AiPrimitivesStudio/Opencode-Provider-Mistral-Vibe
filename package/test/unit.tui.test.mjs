@@ -105,7 +105,7 @@ const DEATH_ENTRY = { id: "mistral-vibe-alpha", name: "Alpha", at: 1700000000000
 const CREDENTIAL_DEATH_TITLE = 'opencode-mistral-vibe: account "Alpha" needs reauthentication'
 const CREDENTIAL_DEATH_MESSAGE =
   'The Vibe credential for account "Alpha" is dead (Platform credential is reauthentication_required). ' +
-  'Run /opencode-mistral-vibe:accounts login Work in OpenCode to sign in again, then reconnect "Alpha" in /connect.'
+  'Run /opencode-mistral-vibe:accounts login Alpha in OpenCode to sign in again, then reconnect "Alpha" in /connect.'
 
 const deathToasts = (toasts) => toasts.filter((toast) => toast.title === CREDENTIAL_DEATH_TITLE)
 
