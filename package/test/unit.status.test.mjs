@@ -113,11 +113,11 @@ test("every account line: connected with counts, not connected, and a failed con
     deps({
       accounts: async () => [
         namedAccount("Mistral Vibe", "mistral-vibe"),
-        namedAccount("Work", "work"),
+        namedAccount("Alpha", "alpha"),
         namedAccount("Broken", "broken"),
       ],
       connection: async (id) => {
-        if (id === "mistral-vibe-work") return undefined
+        if (id === "mistral-vibe-alpha") return undefined
         if (id === "mistral-vibe-broken") throw new Error("integration read failed")
         return { id: "cred_test" }
       },
@@ -127,7 +127,7 @@ test("every account line: connected with counts, not connected, and a failed con
   assert.ok(message.startsWith(HEADER_STATUS), `the header opens the message, got:\n${message}`)
   assert.ok(message.includes('Account "Mistral Vibe" (mistral-vibe): connected'))
   assert.ok(message.includes("  Models: 2/3 authenticated"))
-  assert.ok(message.includes('Account "Work" (mistral-vibe-work): not connected'))
+  assert.ok(message.includes('Account "Alpha" (mistral-vibe-alpha): not connected'))
   assert.ok(
     message.includes(
       'Account "Broken" (mistral-vibe-broken): connection status unavailable (real cause: integration read failed)',
@@ -355,7 +355,7 @@ test("the models sections: per-account heads, cost lines from the live price sna
   const message = buildModelsMessage(
     await collectModels(
       deps({
-        accounts: async () => [namedAccount("Mistral Vibe", "mistral-vibe"), namedAccount("Work", "work")],
+        accounts: async () => [namedAccount("Mistral Vibe", "mistral-vibe"), namedAccount("Alpha", "alpha")],
         catalog: async (id) =>
           id === "mistral-vibe"
             ? catalogRaw("remote", [
@@ -381,7 +381,7 @@ test("the models sections: per-account heads, cost lines from the live price sna
     ),
     "the named free tier renders its explicit zero even without a fetched price",
   )
-  assert.ok(message.includes('Account "Work" (mistral-vibe-work):'))
+  assert.ok(message.includes('Account "Alpha" (mistral-vibe-alpha):'))
   assert.ok(
     message.includes(
       "zai-glm-5-3: not authenticated, input 1.4 / output 4.4 / cache read 0.14 / cache write 0 USD per 1M tokens",
