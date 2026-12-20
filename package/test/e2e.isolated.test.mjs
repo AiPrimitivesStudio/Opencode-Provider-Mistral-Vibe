@@ -80,9 +80,11 @@ test(
         // The second account's live auth state is machine- and time-dependent: a missing or stale credential leaves its namespace empty, a working one lists its catalog under its slug. No second-account-specific models are asserted; the invariants that hold either way - every namespaced id sits under a configured namespace, and the auto union draws only from the configured accounts - are asserted below.
 
         // The per-account integrations: one /connect card per account even
-        // though the provider is one.
-        const connection = await isoFetch(server, "/api/integration/mistral-vibe")
-        assert.equal(connection.status, 200)
+        // though the provider is one. The card id is the ACCOUNT id
+        // (mistral-vibe-<slug>), never the provider id - with an account named
+        // "Mistral Vibe" those coincided, which is exactly what hid this.
+        const connection = await isoFetch(server, `/api/integration/${accountID(primary.slug)}`)
+        assert.equal(connection.status, 200, "the first account keeps its own /connect card")
         const healthy = (connection.json.data.connections ?? []).filter((entry) => !entry.status)
         assert.ok(healthy.length > 0, "the first account's connection must be healthy")
         const secondIntegration = await isoFetch(server, `/api/integration/${accountID(secondary.slug)}`)
