@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from "node:fs"
+import { readdirSync, readFileSync, existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -16,6 +16,47 @@ export function vibePython() {
     "The mistral-vibe Python interpreter was not found in the uv tool directory. " +
       "Set OPENCODE_VIBE_PYTHON to the tool's python executable to run the Python-spawning tests.",
   )
+}
+
+/**
+ * The named account stores this machine can actually authenticate with.
+ *
+ * Each account reads its own store (`~/.vibe/file_keyring.<slug>.json`, derived
+ * in src/config.ts) and the slug is both the store name and the model
+ * namespace, so the slug round-trips as the config name. A store without
+ * `ai.mistral.vibe.oidc["cli-oidc:v1:tokens"]` cannot serve a completion, so it
+ * is not an account an e2e can use: discovery skips it and says so.
+ *
+ * Returns `{ accounts, ready, skip }`. `ready` is false (with the real cause in
+ * `skip`) when the machine holds fewer than `limit` usable stores - the caller
+ * skips the suite instead of hanging on a credential that is not there.
+ */
+export function discoverAccounts({ home = homedir(), limit = 2 } = {}) {
+  const dir = join(home, ".vibe")
+  const shape = "file_keyring.<slug>.json with ai.mistral.vibe.oidc['cli-oidc:v1:tokens']"
+  const skip = (found) =>
+    `the isolated e2e needs ${limit} authenticated account stores under ${dir} (${shape}); ` +
+    `found ${found.length} usable store(s): ${found.length ? found.join(", ") : "none"}`
+  if (!existsSync(dir)) return { accounts: [], ready: false, skip: skip([]) }
+  const slugs = []
+  for (const entry of readdirSync(dir)) {
+    // The original store (file_keyring.json) is the vibe CLI's own, never an account.
+    const match = /^file_keyring\.(.+)\.json$/.exec(entry)
+    if (!match) continue
+    try {
+      const store = JSON.parse(readFileSync(join(dir, entry), "utf8"))
+      if (!store?.["ai.mistral.vibe.oidc"]?.["cli-oidc:v1:tokens"]) continue
+    } catch {
+      continue
+    }
+    slugs.push(match[1])
+  }
+  slugs.sort()
+  const accounts = slugs
+    .slice(0, limit)
+    .map((slug) => ({ name: slug, slug, path: join(dir, `file_keyring.${slug}.json`) }))
+  if (accounts.length < limit) return { accounts, ready: false, skip: skip(slugs) }
+  return { accounts, ready: true }
 }
 
 /** The opencode service endpoint and Basic auth credentials. */
