@@ -3,29 +3,50 @@ import { test } from "node:test"
 import { opencodeFetch, poll } from "./helpers.mjs"
 
 // End-to-end acceptance: through the running opencode server (the same service
-// the user's sessions use), the mistral-vibe provider must expose the
-// authenticated model catalog and answer a real prompt.
+// the user's sessions use), the single mistral-vibe provider must expose the
+// authenticated model catalog - every account's models namespaced
+// <slug>/<model> inside the ONE provider (the settled v2.0.0 design) - and
+// answer a real prompt on one of those namespaced models. Account names are
+// machine-specific, so every assertion discovers them dynamically: no
+// account slug is ever hardcoded here.
 
-const MODEL = { id: "zai-glm-5-3-flash", providerID: "mistral-vibe" }
+// Pick a cheap namespaced model for the prompt: prefer the small flash
+// models, fall back to whatever the server actually exposes.
+const pickPromptModel = (models) =>
+  models.find((model) => /\/(mistral-5-0-nano|glm-5-3-flash)$/.test(model.id)) ??
+  models.find((model) => /\/(mistral-5-0-flash|mistral-small-latest)$/.test(model.id)) ??
+  models[0]
 
-test("server exposes the full authenticated mistral-vibe catalog", async () => {
+test("server exposes the full authenticated mistral-vibe catalog, namespaced per account", async () => {
   const { status, json } = await opencodeFetch("/api/model")
   assert.equal(status, 200)
   const models = json.data.filter((model) => model.providerID === "mistral-vibe")
   assert.ok(models.length >= 5, `expected >=5 mistral-vibe models on the server, got ${models.length}`)
+  // Every model id is namespaced <slug>/<model> - accounts live inside the
+  // ONE provider, and no bare (pre-namespacing) id is ever exposed.
+  for (const model of models) assert.match(model.id, /^[^/]+\/.+$/, `model id must be namespaced, got ${model.id}`)
   assert.ok(
-    models.some((model) => model.id === "zai-glm-5-3-flash"),
-    "server catalog must include zai-glm-5-3-flash",
+    models.some((model) => /\/zai-glm-5-3-flash$/.test(model.id)),
+    "the catalog includes the flash model under at least one account namespace",
   )
 })
 
-test("mistral-vibe connection is not in needs_auth", async () => {
-  const { status, json } = await opencodeFetch("/api/integration/mistral-vibe")
+test("at least one mistral-vibe account connection is healthy (not needs_auth)", async () => {
+  const { status, json } = await opencodeFetch("/api/integration")
   assert.equal(status, 200)
-  const connections = json.data.connections ?? []
-  assert.ok(connections.length > 0, "mistral-vibe must have at least one connection")
-  const active = connections.filter((connection) => !connection.status)
-  assert.ok(active.length > 0, `expected a healthy (non needs_auth) connection, got ${JSON.stringify(connections)}`)
+  // One integration per account: mistral-vibe-<slug> (plus opencode's own
+  // stock "mistral" entry, which is not ours).
+  const ours = json.data.filter(
+    (integration) => integration.id === "mistral-vibe" || integration.id.startsWith("mistral-vibe-"),
+  )
+  assert.ok(ours.length > 0, "the mistral-vibe integrations are registered")
+  const healthy = ours.flatMap((integration) => integration.connections ?? []).filter((c) => !c.status)
+  assert.ok(
+    healthy.length > 0,
+    `expected a healthy (non needs_auth) connection, got: ${JSON.stringify(
+      ours.map((i) => ({ id: i.id, connections: i.connections })),
+    ).slice(0, 300)}`,
+  )
 })
 
 test("a prompt through the server gets an assistant answer", async () => {
@@ -38,10 +59,14 @@ test("a prompt through the server gets an assistant answer", async () => {
   const sessionID = created.json.data?.id ?? created.json.data?.sessionID ?? created.json.data?.id
   assert.ok(sessionID, `could not read session id from response: ${JSON.stringify(created.json).slice(0, 300)}`)
   try {
-    // The prompt API has no model field: the session model must be switched first.
+    // A real namespaced model from the live catalog, discovered dynamically.
+    const catalog = await opencodeFetch("/api/model")
+    const models = catalog.json.data.filter((model) => model.providerID === "mistral-vibe")
+    assert.ok(models.length > 0, "no mistral-vibe models on the server - nothing to switch to")
+    const model = pickPromptModel(models)
     const switched = await opencodeFetch(`/api/session/${sessionID}/model`, {
       method: "POST",
-      body: { model: MODEL },
+      body: { model: { id: model.id, providerID: "mistral-vibe" } },
     })
     assert.ok(
       switched.status < 300,
@@ -71,7 +96,7 @@ test("a prompt through the server gets an assistant answer", async () => {
     )
     assert.ok(answer.text.length > 0, "assistant message must contain text")
     assert.equal(answer.assistant.model?.providerID, "mistral-vibe")
-    assert.equal(answer.assistant.model?.id, "zai-glm-5-3-flash")
+    assert.equal(answer.assistant.model?.id, model.id, "the answer came from the namespaced model we picked")
 
     // The session must settle without an error outcome.
     const idle = await poll(
