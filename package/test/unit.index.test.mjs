@@ -1,8 +1,17 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { poll, sleep } from "./helpers.mjs"
 
@@ -1796,7 +1805,8 @@ test("a failed budget refresh surfaces its real cause in the summary and the com
 // action) through the _setLoginDeps seam - every case below runs fully
 // offline through the mockContext seam.
 
-const ACCOUNTS_DESCRIPTION = "Add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)"
+const ACCOUNTS_DESCRIPTION =
+  "Add, remove or rename a Vibe account, or run its guided login (the command edits the config itself; the agent steer is the fallback)"
 
 // The pinned D3 reload/restart wording (byte-exact, never rewrapped).
 const RELOAD_RESTART =
@@ -1810,6 +1820,62 @@ const accountsContext = () =>
     connection: CONNECTION,
     options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }, { name: "Alpha" }] },
   })
+
+// The programmatic config edit isolation: the command edits the config file
+// itself, so every test that reaches an edit MUST run it against a TEMP home
+// and config - never this machine's real ~/.config/opencode/opencode.json.
+// The credential-store paths in the runtime config derive from the REAL
+// home; the mapped fs seams redirect them into the temp home, so the rename
+// verb's store move never touches a real store file either.
+const { _setAccountsEditDeps } = await import("../src/accountsedit.ts")
+const isolateAccountsEdit = (accounts) => {
+  const home = mkdtempSync(join(tmpdir(), "accedit-home-"))
+  const cwd = mkdtempSync(join(tmpdir(), "accedit-cwd-"))
+  const configDir = join(home, ".config", "opencode")
+  mkdirSync(configDir, { recursive: true })
+  const configPath = join(configDir, "opencode.json")
+  const seeded = accounts ?? [{ name: "Mistral Vibe" }, { name: "Alpha" }]
+  writeFileSync(
+    configPath,
+    `{
+  "plugins": [
+    {
+      "package": "@aiprimitivesstudio/opencode-mistral-vibe@latest",
+      "options": {
+        "accounts": [${seeded.map((entry) => `{ "name": ${JSON.stringify(entry.name)} }`).join(", ")}]
+      }
+    }
+  ]
+}
+`,
+    "utf8",
+  )
+  const realVibe = join(homedir(), ".vibe")
+  const tempVibe = join(home, ".vibe")
+  const map = (raw) => {
+    const target = String(raw)
+    return target.startsWith(realVibe) ? join(tempVibe, relative(realVibe, target)) : target
+  }
+  _setAccountsEditDeps({
+    home,
+    cwd,
+    env: {},
+    existsSync: (target) => existsSync(map(target)),
+    readFileSync: (target, options) => readFileSync(map(target), options),
+    writeFileSync: (target, data, options) => writeFileSync(map(target), data, options),
+    renameSync: (from, to) => renameSync(map(from), map(to)),
+    copyFileSync: (from, to, mode) => copyFileSync(map(from), map(to), mode),
+  })
+  return {
+    home,
+    configPath,
+    restore: () => {
+      _setAccountsEditDeps(undefined)
+      rmSync(home, { recursive: true, force: true })
+      rmSync(cwd, { recursive: true, force: true })
+    },
+  }
+}
 
 test("the accounts command registers beside the six with the merged description", async () => {
   const ctx = accountsContext()
@@ -1849,7 +1915,7 @@ test("the accounts command: a bare run steers ONE usage message listing all four
   }
 })
 
-test("the accounts command: add with a new name steers the instruction AND launches the guided sign-in for the derived draft", async () => {
+test("the accounts command: add with a new name edits the config itself, steers the confirmation AND launches the guided sign-in for the derived draft", async () => {
   const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
   const launches = []
   _setLoginDeps({
@@ -1859,11 +1925,12 @@ test("the accounts command: add with a new name steers the instruction AND launc
     launch: async (argv, env) => {
       launches.push({ argv, env })
       // Never resolves: the launch call IS the assertion, and no completion
-      // steer can race the single-instruction assertion below.
+      // steer can race the single-message assertion below.
       await new Promise(() => {})
     },
     read: async () => "EMPTY-STORE",
   })
+  const isolated = isolateAccountsEdit()
   try {
     const ctx = accountsContext()
     const teardown = await plugin.setup(ctx)
@@ -1873,40 +1940,28 @@ test("the accounts command: add with a new name steers the instruction AND launc
         prompt: { text: "add Studio" },
         delivery: "steer",
       })
-      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation (the instruction)")
+      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation (the confirmation)")
       const steered = ctx.calls.prompts[0]
       assert.equal(steered.sessionID, "ses_test")
       assert.equal(steered.delivery, "steer")
-      assert.ok(steered.text.includes('{ "name": "Studio" }'), "the exact JSON fragment for the surgical edit")
+      assert.ok(steered.text.includes("is added"), "the confirmation says the account is added")
+      assert.ok(steered.text.includes(isolated.configPath), "the REAL config path is named")
+      assert.match(steered.text, /opencode\.json\.bak-accounts-/, "the timestamped backup is named")
       assert.ok(
-        steered.text.includes('{ "name": "Mistral Vibe" }'),
-        "the edit proposes the COMPLETE array with every existing named account",
+        !steered.text.includes("set the `accounts` array"),
+        "no edit instruction - the command performed the edit itself",
       )
-      assert.ok(
-        !steered.text.includes('"main": true') && !/"main"/.test(steered.text),
-        "the proposal carries no main entry - every account is a named account",
-      )
-      assert.ok(
-        steered.text.includes('{ "name": "Alpha" }'),
-        "the edit proposes the existing named account ahead of the new one",
-      )
-      assert.ok(
-        steered.text.includes("set the `accounts` array of the opencode-mistral-vibe plugin options to exactly"),
-        "the edit sets the array, not just an appended entry",
-      )
-      assert.ok(steered.text.includes("as studio/<model>"), "the chain names the account's model namespace")
-      assert.ok(steered.text.includes("surgically"), "the edit is surgical and comment-preserving")
+      assert.ok(!/"main"/.test(steered.text), "the confirmation is all-named - no main anywhere")
       assert.ok(steered.text.includes(RELOAD_RESTART), "the pinned D3 reload/restart wording appears verbatim")
       assert.ok(steered.text.includes("launching now"), "the chain says the guided login is launching now")
+      assert.ok(steered.text.includes("as studio/<model>"), "the chain names the account's model namespace")
+      // The config file itself: the COMPLETE all-named array, every existing
+      // account in configured order, the new entry last, spliced in place.
+      const after = readFileSync(isolated.configPath, "utf8")
       assert.ok(
-        steered.text.includes("already logged in"),
-        "the chain says the account appears in /connect already logged in after the reload",
+        after.includes('"accounts": [{ "name": "Mistral Vibe" }, { "name": "Alpha" }, { "name": "Studio" }]'),
+        "the complete all-named array is written in place",
       )
-      assert.ok(
-        !steered.text.includes("/opencode-mistral-vibe:login "),
-        "the removed standalone login command is never named",
-      )
-      assert.ok(!steered.text.includes("is already configured"), "a new name is not the idempotent path")
       assert.equal(launches.length, 1, "the add verb launches the guided sign-in immediately")
       assert.deepEqual(
         launches[0].argv,
@@ -1926,6 +1981,7 @@ test("the accounts command: add with a new name steers the instruction AND launc
     }
   } finally {
     _setLoginDeps(undefined)
+    isolated.restore()
   }
 })
 
@@ -2007,6 +2063,7 @@ test("the accounts command: add with --copy-login copies the original store BEFO
     },
     read: async () => "EMPTY-STORE",
   })
+  const isolated = isolateAccountsEdit()
   try {
     const ctx = accountsContext()
     const teardown = await plugin.setup(ctx)
@@ -2055,6 +2112,7 @@ test("the accounts command: add with --copy-login copies the original store BEFO
   } finally {
     _setLoginDeps(undefined)
     _setCopyDeps(undefined)
+    isolated.restore()
   }
 })
 
@@ -2076,6 +2134,7 @@ test("the accounts command: add with --copy-login steers the real fs error and s
     },
     read: async () => "EMPTY-STORE",
   })
+  const isolated = isolateAccountsEdit()
   try {
     const ctx = accountsContext()
     const teardown = await plugin.setup(ctx)
@@ -2098,6 +2157,7 @@ test("the accounts command: add with --copy-login steers the real fs error and s
   } finally {
     _setLoginDeps(undefined)
     _setCopyDeps(undefined)
+    isolated.restore()
   }
 })
 
@@ -2130,6 +2190,7 @@ test("the accounts command: add WITHOUT the flag runs NO copy code at all (the i
     },
     read: async () => "UNCHANGED",
   })
+  const isolated = isolateAccountsEdit()
   try {
     const ctx = accountsContext()
     const teardown = await plugin.setup(ctx)
@@ -2163,6 +2224,7 @@ test("the accounts command: add WITHOUT the flag runs NO copy code at all (the i
   } finally {
     _setLoginDeps(undefined)
     _setCopyDeps(undefined)
+    isolated.restore()
   }
 })
 
@@ -2207,29 +2269,39 @@ test("the accounts command: remove with an unknown name steers the real cause wi
   }
 })
 
-test("the accounts command: remove with a found name steers the keep-by-default removal instruction", async () => {
-  const ctx = accountsContext()
-  const teardown = await plugin.setup(ctx)
+test("the accounts command: remove with a found name edits the config itself and steers the keep-by-default confirmation", async () => {
+  const isolated = isolateAccountsEdit()
   try {
-    await command(ctx, "opencode-mistral-vibe:accounts").execute({
-      sessionID: "ses_test",
-      prompt: { text: "remove Alpha" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
-    const steered = ctx.calls.prompts[0]
-    assert.ok(steered.text.includes('{ "name": "Alpha" }'), "the exact fragment to remove")
-    assert.ok(steered.text.includes(STORE_ALPHA), "the kept credential store path is named")
-    assert.ok(steered.text.includes("KEPT"), "the store is kept by default")
-    assert.ok(!/delete the file/i.test(steered.text), "no deletion instruction without the flag")
-    assert.ok(steered.text.includes("catalog:mistral-vibe-alpha"), "the stored catalog keys are documented")
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "remove Alpha" },
+        delivery: "steer",
+      })
+      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+      const steered = ctx.calls.prompts[0]
+      assert.ok(steered.text.includes("is removed"), "the confirmation says the account is removed")
+      assert.ok(steered.text.includes(isolated.configPath), "the REAL config path is named")
+      assert.ok(steered.text.includes(STORE_ALPHA), "the kept credential store path is named")
+      assert.ok(steered.text.includes("KEPT"), "the store is kept by default")
+      assert.ok(!/delete the file/i.test(steered.text), "no deletion instruction without the flag")
+      assert.ok(steered.text.includes("catalog:mistral-vibe-alpha"), "the stored catalog keys are documented")
+      const after = readFileSync(isolated.configPath, "utf8")
+      assert.ok(after.includes('"accounts": [{ "name": "Mistral Vibe" }]'), "the remaining array is written")
+      assert.ok(!after.includes('"Alpha"'), "the removed account is gone from the config")
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
   } finally {
-    await teardown()
-    delete process.env.FAKE_BRIDGE_SCENARIO
+    isolated.restore()
   }
 })
 
 test("the accounts command: remove with --delete-credentials steers the agent-side deletion instruction", async () => {
+  const isolated = isolateAccountsEdit()
   const ctx = accountsContext()
   const teardown = await plugin.setup(ctx)
   try {
@@ -2247,37 +2319,232 @@ test("the accounts command: remove with --delete-credentials steers the agent-si
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
+    isolated.restore()
   }
 })
 
-test("the accounts command: rename steers the named-account instruction with both store paths and both provider ids", async () => {
-  const ctx = accountsContext()
-  const teardown = await plugin.setup(ctx)
+test("the accounts command: rename edits the config AND moves the store file itself, steering the confirmation", async () => {
+  const isolated = isolateAccountsEdit()
   try {
-    await command(ctx, "opencode-mistral-vibe:accounts").execute({
-      sessionID: "ses_test",
-      prompt: { text: "rename Alpha Studio" },
-      delivery: "steer",
-    })
-    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
-    const steered = ctx.calls.prompts[0]
-    assert.ok(
-      steered.text.includes('{ "name": "Alpha" }') && steered.text.includes('{ "name": "Studio" }'),
-      "the config edit renames the entry",
-    )
-    assert.ok(
-      steered.text.includes(STORE_ALPHA) && steered.text.includes(STORE_STUDIO),
-      "both exact store paths are named",
-    )
-    assert.ok(steered.text.includes("mistral-vibe-alpha becomes mistral-vibe-studio"), "both account ids are named")
-    assert.ok(
-      steered.text.includes("mistral-vibe/alpha/<model> becomes mistral-vibe/studio/<model>"),
-      "the namespace consequence is stated for the named account",
-    )
-    assert.ok(steered.text.includes(RELOAD_RESTART), "the pinned D3 reload/restart wording appears verbatim")
+    // Seed the account's own store inside the mapped temp home: the rename
+    // verb moves the store file itself, never a real one.
+    mkdirSync(join(isolated.home, ".vibe"), { recursive: true })
+    writeFileSync(join(isolated.home, ".vibe", "file_keyring.alpha.json"), "STORE-BYTES", "utf8")
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "rename Alpha Studio" },
+        delivery: "steer",
+      })
+      assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+      const steered = ctx.calls.prompts[0]
+      assert.ok(steered.text.includes("is renamed to"), "the rename is confirmed")
+      assert.ok(steered.text.includes(isolated.configPath), "the REAL config path is named")
+      assert.ok(
+        steered.text.includes(STORE_ALPHA) && steered.text.includes(STORE_STUDIO),
+        "both exact store paths are named",
+      )
+      assert.ok(steered.text.includes("mistral-vibe-alpha becomes mistral-vibe-studio"), "both account ids are named")
+      assert.ok(
+        steered.text.includes("mistral-vibe/alpha/<model> becomes mistral-vibe/studio/<model>"),
+        "the namespace consequence is stated for the named account",
+      )
+      assert.ok(steered.text.includes(RELOAD_RESTART), "the pinned D3 reload/restart wording appears verbatim")
+      const after = readFileSync(isolated.configPath, "utf8")
+      assert.ok(!after.includes('"Alpha"'), "the old name is gone from the config")
+      assert.ok(after.includes('{ "name": "Studio" }'), "the new name is in the config")
+      assert.ok(
+        !existsSync(join(isolated.home, ".vibe", "file_keyring.alpha.json")) &&
+          existsSync(join(isolated.home, ".vibe", "file_keyring.studio.json")),
+        "the store file was moved by the command itself",
+      )
+      assert.equal(
+        readFileSync(join(isolated.home, ".vibe", "file_keyring.studio.json"), "utf8"),
+        "STORE-BYTES",
+        "the store bytes are unchanged by the move",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
   } finally {
-    await teardown()
-    delete process.env.FAKE_BRIDGE_SCENARIO
+    isolated.restore()
+  }
+})
+
+test("the accounts command: add falls back to the agent steer with the REAL cause when the config edit cannot be staged", async () => {
+  const { _setLoginDeps } = await import("@aiprimitivesstudio/mistral-vibe-runtime/accounts")
+  const launches = []
+  _setLoginDeps({
+    pollMs: 1,
+    timeoutMs: 50,
+    loginArgv: () => ["C:/py/python.exe", "C:/plugin/src/oidc_login.py"],
+    launch: async (argv, env) => {
+      launches.push({ argv, env })
+      await new Promise(() => {})
+    },
+    read: async () => "EMPTY-STORE",
+  })
+  // The config on disk does not match the configured accounts (the anchor
+  // check): staging must refuse, the fallback steer carries the instruction
+  // AND the real cause, the sign-in still launches, nothing is written.
+  const isolated = isolateAccountsEdit([{ name: "Mistral Vibe" }, { name: "Alpha" }, { name: "Zeta" }])
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "add Studio" },
+        delivery: "steer",
+      })
+      const steered = ctx.calls.prompts[0]
+      assert.ok(
+        steered.text.includes("set the `accounts` array of the opencode-mistral-vibe plugin options"),
+        "the fallback carries the agent-steer instruction",
+      )
+      assert.ok(
+        steered.text.includes("The automatic config edit could not be applied:"),
+        "the fallback names the failed programmatic edit",
+      )
+      assert.ok(
+        steered.text.includes("does not match the configured accounts"),
+        "the REAL staging cause rides the message (never masked)",
+      )
+      assert.ok(
+        readFileSync(isolated.configPath, "utf8").includes('"Zeta"'),
+        "the file is untouched - staging wrote nothing",
+      )
+      assert.equal(launches.length, 1, "the sign-in still launches on the fallback path")
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    _setLoginDeps(undefined)
+    isolated.restore()
+  }
+})
+
+test("the accounts command: remove falls back to the agent steer with the real cause when no config defines the accounts", async () => {
+  const isolated = isolateAccountsEdit()
+  rmSync(isolated.configPath, { force: true })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "remove Alpha" },
+        delivery: "steer",
+      })
+      const steered = ctx.calls.prompts[0]
+      assert.ok(steered.text.includes('{ "name": "Alpha" }'), "the exact fragment to remove (the steer)")
+      assert.ok(
+        steered.text.includes(
+          "The automatic config edit could not be applied: no config file defines the opencode-mistral-vibe accounts array",
+        ),
+        "the real staging failure rides the fallback (never masked)",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    isolated.restore()
+  }
+})
+
+test("the accounts command: rename falls back to the agent steer when the credential store is missing (nothing half-happens)", async () => {
+  const isolated = isolateAccountsEdit()
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "rename Alpha Studio" },
+        delivery: "steer",
+      })
+      const steered = ctx.calls.prompts[0]
+      assert.ok(steered.text.includes("To rename the Vibe account"), "the fallback carries the rename instruction")
+      assert.ok(
+        steered.text.includes(
+          "The automatic config edit could not be applied: the account's credential store was not found at",
+        ),
+        "the real store-move failure rides the message (never masked)",
+      )
+      assert.ok(
+        readFileSync(isolated.configPath, "utf8").includes('"Alpha"'),
+        "the config is untouched - the staged edit was never applied",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    isolated.restore()
+  }
+})
+
+test("the accounts command: rename rolls the store file BACK when the config apply fails (never half-renamed)", async () => {
+  const isolated = isolateAccountsEdit()
+  const realVibe = join(homedir(), ".vibe")
+  const tempVibe = join(isolated.home, ".vibe")
+  const map = (raw) => {
+    const target = String(raw)
+    return target.startsWith(realVibe) ? join(tempVibe, relative(realVibe, target)) : target
+  }
+  mkdirSync(tempVibe, { recursive: true })
+  writeFileSync(join(tempVibe, "file_keyring.alpha.json"), "STORE-BYTES", "utf8")
+  // Fail the atomic write AFTER staging: the store file is already moved, so
+  // the rollback must move it back before steering the fallback.
+  _setAccountsEditDeps({
+    home: isolated.home,
+    cwd: join(tmpdir(), "accedit-cwd-"),
+    env: {},
+    existsSync: (target) => existsSync(map(target)),
+    readFileSync: (target, options) => readFileSync(map(target), options),
+    writeFileSync: (target, data, options) => {
+      if (String(target).endsWith(".tmp-accounts")) throw new Error("EACCES: disk on fire")
+      writeFileSync(map(target), data, options)
+    },
+    renameSync: (from, to) => renameSync(map(from), map(to)),
+    copyFileSync: (from, to, mode) => copyFileSync(map(from), map(to), mode),
+  })
+  try {
+    const ctx = accountsContext()
+    const teardown = await plugin.setup(ctx)
+    try {
+      await command(ctx, "opencode-mistral-vibe:accounts").execute({
+        sessionID: "ses_test",
+        prompt: { text: "rename Alpha Studio" },
+        delivery: "steer",
+      })
+      const steered = ctx.calls.prompts[0]
+      assert.ok(
+        steered.text.includes("The automatic config edit could not be applied:"),
+        "the real apply failure rides the fallback",
+      )
+      assert.ok(steered.text.includes("EACCES: disk on fire"), "the REAL cause, never masked")
+      assert.ok(steered.text.includes("the credential store was moved back to"), "the rollback is reported")
+      assert.ok(
+        existsSync(join(tempVibe, "file_keyring.alpha.json")) &&
+          !existsSync(join(tempVibe, "file_keyring.studio.json")),
+        "the store file was rolled BACK - the rename never half-happens",
+      )
+      assert.ok(
+        readFileSync(isolated.configPath, "utf8").includes('"Alpha"'),
+        "the config write failed atomically - the original is untouched",
+      )
+    } finally {
+      await teardown()
+      delete process.env.FAKE_BRIDGE_SCENARIO
+    }
+  } finally {
+    isolated.restore()
   }
 })
 

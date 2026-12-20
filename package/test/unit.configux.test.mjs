@@ -426,3 +426,64 @@ test("(12) the --copy-login steer: the real copy outcome inline with the read-on
   assert.match(failed, /EACCES: the real fs cause/, "the real fs error is carried, never masked")
   assert.ok(/never modified/.test(failed), "even the failure wording carries the read-only promise")
 })
+
+// (13)-(15) the programmatic-edit confirmations: when the command performs the
+// config edit itself (stageAccountsWrite), it steers the OUTCOME message - the
+// real path, the timestamped backup, the store move, the namespace
+// consequence - with the same pinned reload/restart wording as the steer path.
+const { buildAddedConfirmation, buildRemovedConfirmation, buildRenamedConfirmation } =
+  await import("../src/configux.ts")
+
+test("(13) buildAddedConfirmation: the real config path and backup, the copy outcome inline, the launch-now chain, all-named", () => {
+  const accounts = resolveConfig({ accounts: [{ name: "Alpha" }] }).accounts
+  const draft = validateNewAccountName("Studio", accounts).draft
+  const result = { path: "C:\config\opencode.json", backup: "C:\config\opencode.json.bak-accounts-20261210" }
+  const message = buildAddedConfirmation(draft, result)
+  assert.match(message, /added/i, "the account is added")
+  assert.ok(message.includes(result.path), "the real config path is named")
+  assert.ok(message.includes(result.backup), "the timestamped backup is named")
+  assert.ok(message.includes(RELOAD_RESTART), "the pinned reload/restart wording is byte-exact")
+  assert.match(message, /studio/, "the account's namespace is named")
+  assert.ok(!/\bmain\b/i.test(message), "all-named: no main anywhere")
+  assert.ok(
+    !/edit the OpenCode config/i.test(message),
+    "the confirmation is not an instruction - the edit already happened",
+  )
+  const withCopy = buildAddedConfirmation(draft, result, { copyOutcome: { status: "copied" } })
+  assert.ok(
+    withCopy.includes(copyOutcomeLine({ status: "copied" }, draft)),
+    "the copy outcome line is carried verbatim",
+  )
+})
+
+test("(14) buildRemovedConfirmation: store KEPT named, catalog note; with --delete-credentials the agent-side deletion instruction stays verbatim", () => {
+  const result = { path: "C:\config\opencode.json", backup: "C:\config\opencode.json.bak-accounts-20261210" }
+  const keep = buildRemovedConfirmation("Alpha", alpha, result, { deleteCredentials: false })
+  assert.match(keep, /removed/i, "the account is removed")
+  assert.ok(keep.includes(result.path), "the real config path is named")
+  assert.ok(keep.includes(alpha.credentials), "the account's own store path is named")
+  assert.match(keep, /KEPT/i, "the store is kept - the edit deletes nothing")
+  assert.match(keep, /catalog:mistral-vibe-alpha/, "the stored catalog note names the real key")
+  assert.ok(!keep.includes("delete the file at"), "without the flag there is NO deletion instruction")
+  const withFlag = buildRemovedConfirmation("Alpha", alpha, result, { deleteCredentials: true })
+  assert.ok(
+    withFlag.includes(
+      `The user asked to delete the credentials too: delete the file at ${alpha.credentials} yourself, but only after the user explicitly confirms it in this session - opencode's permission machinery is the backstop, and the plugin never deletes credential stores.`,
+    ),
+    "the agent-side deletion instruction is carried verbatim - the flag stays agent-side, never programmatic",
+  )
+})
+
+test("(15) buildRenamedConfirmation: config updated, store moved old->new, both ids, the namespace consequence, pinned reload wording", () => {
+  const validated = validateRename("Alpha", "Studio", [alpha, beta])
+  assert.equal(validated.ok, true)
+  const result = { path: "C:\config\opencode.json", backup: "C:\config\opencode.json.bak-accounts-20261210" }
+  const message = buildRenamedConfirmation("Alpha", "Studio", validated.account, validated.draft, result)
+  assert.match(message, /renamed/i, "the rename is confirmed")
+  assert.ok(message.includes(result.path), "the real config path is named")
+  assert.ok(message.includes(alpha.credentials), "the old store path is named")
+  assert.ok(message.includes(validated.draft.credentials), "the new store path is named")
+  assert.ok(message.includes(validated.account.id), "the old id is named")
+  assert.ok(message.includes(validated.draft.id), "the new id is named")
+  assert.ok(message.includes(RELOAD_RESTART), "the pinned reload/restart wording is byte-exact")
+})

@@ -13,12 +13,16 @@ import {
 } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 import {
   buildAddInstruction,
+  buildAddedConfirmation,
   buildRemoveInstruction,
+  buildRemovedConfirmation,
   buildRenameInstruction,
+  buildRenamedConfirmation,
   parseAccountsArg,
   validateRename,
   type CopyLoginOutcome,
 } from "./configux.js"
+import { renameCredentialStore, stageAccountsWrite } from "./accountsedit.js"
 import { Catalog, type Event } from "@aiprimitivesstudio/mistral-vibe-runtime/protocol"
 import {
   configure as configureProcess,
@@ -485,6 +489,11 @@ export default Plugin.define({
       )
       return attempt
     }
+    // The fallback paragraph when the programmatic config edit (accountsedit)
+    // fails: the agent-steer instruction, plus the REAL cause inline - the
+    // fail-safe path, never masked.
+    const editFailed = (instruction: string, cause: string) =>
+      `${instruction}\n\nThe automatic config edit could not be applied: ${cause} - apply the edit above yourself.`
     // The guided login's launch + confirmations - the accounts command's one
     // action besides the --copy-login original-store copy (the login verb, and
     // the add verb which launches the sign-in for the derived draft account).
@@ -844,7 +853,8 @@ export default Plugin.define({
       // failure steers its real cause inline (never-mask).
       editor.add({
         name: "opencode-mistral-vibe:accounts",
-        description: "Add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)",
+        description:
+          "Add, remove or rename a Vibe account, or run its guided login (the command edits the config itself; the agent steer is the fallback)",
         execute: async (input) => {
           const steer = (text: string) =>
             ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
@@ -885,7 +895,31 @@ export default Plugin.define({
                       }
                     }
                   }
-                  message = buildAddInstruction(validated.draft, config.accounts, { copyOutcome })
+                  // The PROGRAMMATIC edit: the command performs the config
+                  // edit itself (stageAccountsWrite - surgical, comment-
+                  // preserving, atomic with a timestamped backup, validated
+                  // by re-parse so only this plugin's accounts array
+                  // changes) and steers the confirmation. Any staging/apply
+                  // failure falls back to the agent steer with the REAL
+                  // cause inline (never masked) - the fail-safe path.
+                  const staged = stageAccountsWrite(
+                    [...config.accounts.map((entry) => ({ name: entry.name })), { name: validated.draft.name }],
+                    { current: config.accounts },
+                  )
+                  if (staged.ok) {
+                    const applied = staged.apply()
+                    message = applied.ok
+                      ? buildAddedConfirmation(validated.draft, applied, { copyOutcome })
+                      : editFailed(
+                          buildAddInstruction(validated.draft, config.accounts, { copyOutcome }),
+                          applied.cause,
+                        )
+                  } else {
+                    message = editFailed(
+                      buildAddInstruction(validated.draft, config.accounts, { copyOutcome }),
+                      staged.cause,
+                    )
+                  }
                   // The ad-hoc account derived from the name: onboardLogin
                   // needs no config entry (the store path derives from the
                   // name), so the guided sign-in launches NOW and the account
@@ -901,12 +935,39 @@ export default Plugin.define({
               const account = config.accounts.find(
                 (entry) => entry.name.toLowerCase() === parsed.name.toLowerCase() || entry.id === parsed.name,
               )
-              message =
-                account === undefined
-                  ? `Unknown account "${parsed.name}". Configured accounts: ${names.join(", ")}.`
-                  : buildRemoveInstruction(account.name, account, {
+              if (account === undefined) {
+                message = `Unknown account "${parsed.name}". Configured accounts: ${names.join(", ")}.`
+              } else {
+                // The PROGRAMMATIC edit: the remaining accounts, in their
+                // configured order, written by the command itself; the
+                // account's OWN credential store is always KEPT (the edit
+                // deletes nothing). --delete-credentials stays agent-side:
+                // the deletion instruction rides the confirmation verbatim.
+                const staged = stageAccountsWrite(
+                  config.accounts.filter((entry) => entry.id !== account.id).map((entry) => ({ name: entry.name })),
+                  { current: config.accounts },
+                )
+                if (staged.ok) {
+                  const applied = staged.apply()
+                  message = applied.ok
+                    ? buildRemovedConfirmation(account.name, account, applied, {
+                        deleteCredentials: parsed.deleteCredentials,
+                      })
+                    : editFailed(
+                        buildRemoveInstruction(account.name, account, {
+                          deleteCredentials: parsed.deleteCredentials,
+                        }),
+                        applied.cause,
+                      )
+                } else {
+                  message = editFailed(
+                    buildRemoveInstruction(account.name, account, {
                       deleteCredentials: parsed.deleteCredentials,
-                    })
+                    }),
+                    staged.cause,
+                  )
+                }
+              }
             } else if (parsed.verb === "login") {
               // The former standalone login command, as a verb: the same
               // case-insensitive lookup by name or account id, the same guided
@@ -942,14 +1003,60 @@ export default Plugin.define({
               }
             } else {
               const validated = validateRename(parsed.oldName, parsed.newName, config.accounts)
-              message = validated.ok
-                ? buildRenameInstruction(
-                    validated.account.name,
-                    validated.draft.name,
-                    validated.account,
-                    validated.draft,
+              if (!validated.ok) {
+                message = `The account cannot be renamed: ${validated.cause}`
+              } else {
+                // The PROGRAMMATIC rename, BOTH halves, ordered so nothing
+                // ever half-happens: stage the config edit (no write yet),
+                // move the credential store file, then apply. An apply
+                // failure rolls the store file BACK before steering the
+                // fallback with the REAL cause inline (never masked).
+                const entries = config.accounts.map((entry) =>
+                  entry.id === validated.account.id ? { name: validated.draft.name } : { name: entry.name },
+                )
+                const staged = stageAccountsWrite(entries, { current: config.accounts })
+                const fallback = (cause: string) =>
+                  editFailed(
+                    buildRenameInstruction(
+                      validated.account.name,
+                      validated.draft.name,
+                      validated.account,
+                      validated.draft,
+                    ),
+                    cause,
                   )
-                : `The account cannot be renamed: ${validated.cause}`
+                if (!staged.ok) {
+                  message = fallback(staged.cause)
+                } else {
+                  const moved = renameCredentialStore(validated.account.credentials, validated.draft.credentials)
+                  if (!moved.ok) {
+                    message = fallback(moved.cause)
+                  } else {
+                    const applied = staged.apply()
+                    if (applied.ok) {
+                      message = buildRenamedConfirmation(
+                        validated.account.name,
+                        validated.draft.name,
+                        validated.account,
+                        validated.draft,
+                        applied,
+                      )
+                    } else {
+                      // Roll the store file back: the config write failed, so
+                      // the rename must not half-happen (config old, store new).
+                      const rolledBack = renameCredentialStore(
+                        validated.draft.credentials,
+                        validated.account.credentials,
+                      )
+                      message = fallback(
+                        rolledBack.ok
+                          ? `${applied.cause} (the credential store was moved back to ${validated.account.credentials})`
+                          : `${applied.cause} - AND the credential store rollback failed: ${rolledBack.cause} (the store now sits at ${validated.draft.credentials}; move it back to ${validated.account.credentials} yourself)`,
+                      )
+                    }
+                  }
+                }
+              }
             }
           } catch (error) {
             message = `The accounts instruction could not be assembled: ${
