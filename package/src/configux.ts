@@ -191,6 +191,83 @@ export function buildRenameInstruction(
 }
 
 /**
+ * The outcome of a programmatic config edit (accountsedit stageAccountsWrite
+ * -> apply): the real file path and the timestamped backup written first.
+ */
+export type AppliedWrite = { path: string; backup: string }
+
+/**
+ * The add confirmation, steered when the command performed the config edit
+ * itself (the programmatic path): what was done and where - the real config
+ * path, the timestamped backup, nothing else changed - plus the same
+ * launch-now chain and (with --copy-login) the real copy outcome line the
+ * steer path carries. A confirmation, not an instruction: the edit already
+ * happened.
+ */
+export function buildAddedConfirmation(
+  draft: AccountDraft,
+  result: AppliedWrite,
+  opts: { copyOutcome?: CopyLoginOutcome } = {},
+): string {
+  return [
+    `The Vibe account "${draft.name}" is added: the OpenCode config file at ${result.path} now lists it in the plugin's \`accounts\` array, and a timestamped backup of the previous file was written to ${result.backup} first - nothing else in the file changed.`,
+    RELOAD_RESTART,
+    ...(opts.copyOutcome !== undefined ? [copyOutcomeLine(opts.copyOutcome, draft)] : []),
+    `The guided login for "${draft.name}" is launching now: once OpenCode reloads the config, the account appears in /connect already logged in and its models appear under the Mistral Vibe provider as ${accountSlug(draft.name)}/<model>.`,
+  ].join("\n\n")
+}
+
+/**
+ * The remove confirmation, steered when the command performed the config edit
+ * itself: the account is gone from the config (real path + backup named), the
+ * account's OWN credential store is KEPT - the edit deletes nothing - and
+ * the stored model catalog note stays uniform. With --delete-credentials the
+ * agent-side deletion instruction is carried VERBATIM: that deletion is the
+ * agent's job under the user's explicit confirmation and opencode's permission
+ * machinery - the plugin never deletes credential stores, programmatically or
+ * by steer.
+ */
+export function buildRemovedConfirmation(
+  name: string,
+  account: AccountDraft,
+  result: AppliedWrite,
+  opts: { deleteCredentials: boolean },
+): string {
+  const lines = [
+    `The Vibe account "${name}" is removed: the OpenCode config file at ${result.path} no longer lists it in the plugin's \`accounts\` array, and a timestamped backup of the previous file was written to ${result.backup} first - nothing else in the file changed.`,
+    `The account's credential store at ${account.credentials} is KEPT - nothing was deleted by this edit.`,
+    `After the reload, the account's card disappears from /connect. The stored model catalog of the removed account (keyed catalog:${account.id}) is left in place - scoped and harmless.`,
+  ]
+  if (opts.deleteCredentials)
+    lines.push(
+      `The user asked to delete the credentials too: delete the file at ${account.credentials} yourself, but only after the user explicitly confirms it in this session - opencode's permission machinery is the backstop, and the plugin never deletes credential stores.`,
+    )
+  return lines.join("\n\n")
+}
+
+/**
+ * The rename confirmation, steered when the command performed BOTH halves
+ * itself: the config edit (real path + backup) and the credential store file
+ * move old -> new (a plain rename; the bytes are unchanged, the login is
+ * preserved). Names both account ids and the namespace consequence, with the
+ * pinned reload/restart wording.
+ */
+export function buildRenamedConfirmation(
+  oldName: string,
+  newName: string,
+  account: AccountDraft,
+  draft: AccountDraft,
+  result: AppliedWrite,
+): string {
+  return [
+    `The Vibe account "${oldName}" is renamed to "${newName}": the OpenCode config file at ${result.path} lists the account under its new name (a timestamped backup of the previous file was written to ${result.backup} first - nothing else in the file changed), and the account's credential store was moved from ${account.credentials} to ${draft.credentials} - a plain file rename, the bytes unchanged, the login preserved.`,
+    `The account's id changes with the name: ${account.id} becomes ${draft.id} - reconnect the account under its new name in /connect after the reload.`,
+    `Model references follow the namespace: mistral-vibe/${accountSlug(oldName)}/<model> becomes mistral-vibe/${accountSlug(newName)}/<model> after the reload - update every saved reference.`,
+    RELOAD_RESTART,
+  ].join("\n\n")
+}
+
+/**
  * Validate a rename: the old name resolves case-insensitively (or by
  * account id, the command's name-or-id matching), the new name passes
  * validateNewAccountName against the OTHER accounts, and the draft always

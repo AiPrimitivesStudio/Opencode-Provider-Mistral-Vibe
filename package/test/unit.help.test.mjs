@@ -30,7 +30,8 @@ test("COMMAND_SUMMARY lists exactly the seven live commands; OPTIONS_SUMMARY exa
     {
       name: "accounts",
       args: "add <name> [--copy-login] | remove <name> [--delete-credentials] | rename <old> <new> | login <name>",
-      description: "add, remove or rename a Vibe account, or run its guided login (agent-steered config edit)",
+      description:
+        "add, remove or rename a Vibe account, or run its guided login (the command edits the config itself; the agent steer is the fallback)",
     },
   ])
   assert.deepEqual(
