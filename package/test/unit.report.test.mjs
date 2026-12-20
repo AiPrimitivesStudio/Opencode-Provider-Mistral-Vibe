@@ -163,8 +163,8 @@ test("account variants: every state and failure renders with its real cause or s
         authenticated: { ok: true, value: true },
       },
       {
-        name: "Work",
-        id: "mistral-vibe-work",
+        name: "Alpha",
+        id: "mistral-vibe-alpha",
         connected: { ok: true, value: true },
         authenticated: { ok: true, value: false },
       },
@@ -197,7 +197,7 @@ test("account variants: every state and failure renders with its real cause or s
   })
   const message = buildReportMessage(data)
   assert.ok(message.includes('Account "Main": connected, authenticated'))
-  assert.ok(message.includes('Account "Work": connected, not authenticated'))
+  assert.ok(message.includes('Account "Alpha": connected, not authenticated'))
   assert.ok(message.includes('Account "Ghost": not connected'), "a disconnected account reports just that")
   assert.ok(message.includes('Account "Fresh": connected, no catalog loaded yet'))
   assert.ok(

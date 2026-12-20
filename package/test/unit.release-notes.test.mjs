@@ -41,11 +41,11 @@ test("multiple commits keep git-log order (newest first)", () => {
   const multi =
     LOG +
     "\n" +
-    ["feat(other): second commit", "", "Changes:", "- feat(other): older work (SEMVER_MINOR)", ""].join("\n")
+    ["feat(other): second commit", "", "Changes:", "- feat(other): older alpha (SEMVER_MINOR)", ""].join("\n")
   assert.deepEqual(changesLines(multi), [
     "- feat(retry): throw APICallError so OpenCode honors Retry-After on 429 (SEMVER_MINOR)",
     "- fix(bridge): read the HTTP status from raw_response on SDK errors (SEMVER_PATCH)",
-    "- feat(other): older work (SEMVER_MINOR)",
+    "- feat(other): older alpha (SEMVER_MINOR)",
   ])
 })
 
@@ -75,7 +75,7 @@ test("the CLI prints nothing for a token-free log (notes fall back to install te
   assert.equal(run.stdout, "")
 })
 
-test("SEMVER_NONE lines never appear in release notes (repo-infra work is not a package change)", () => {
+test("SEMVER_NONE lines never appear in release notes (repo-infra alpha is not a package change)", () => {
   const noneOnly = [
     "ci(cd): split release and npm publishing",
     "",
@@ -89,7 +89,7 @@ test("SEMVER_NONE lines never appear in release notes (repo-infra work is not a 
 
 test("a mixed range keeps only the package-affecting lines", () => {
   const mixed = [
-    "feat(x): package work",
+    "feat(x): package alpha",
     "",
     "Changes:",
     "- feat(x): real feature (SEMVER_MINOR)",

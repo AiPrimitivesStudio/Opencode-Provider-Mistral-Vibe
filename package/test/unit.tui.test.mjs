@@ -101,11 +101,11 @@ test("tui stays silent when the registry reports the installed version", async (
 // toasts ONE reauthentication toast per never-notified death, gated by the
 // credentialToast option (default true).
 
-const DEATH_ENTRY = { id: "mistral-vibe-work", name: "Work", at: 1700000000000 }
-const CREDENTIAL_DEATH_TITLE = 'opencode-mistral-vibe: account "Work" needs reauthentication'
+const DEATH_ENTRY = { id: "mistral-vibe-alpha", name: "Alpha", at: 1700000000000 }
+const CREDENTIAL_DEATH_TITLE = 'opencode-mistral-vibe: account "Alpha" needs reauthentication'
 const CREDENTIAL_DEATH_MESSAGE =
-  'The Vibe credential for account "Work" is dead (Platform credential is reauthentication_required). ' +
-  'Run /opencode-mistral-vibe:accounts login Work in OpenCode to sign in again, then reconnect "Work" in /connect.'
+  'The Vibe credential for account "Alpha" is dead (Platform credential is reauthentication_required). ' +
+  'Run /opencode-mistral-vibe:accounts login Alpha in OpenCode to sign in again, then reconnect "Alpha" in /connect.'
 
 const deathToasts = (toasts) => toasts.filter((toast) => toast.title === CREDENTIAL_DEATH_TITLE)
 
@@ -115,7 +115,7 @@ test("tui toasts one credential death at setup when the death was never notified
   try {
     const { context, toasts, readKeys } = fakeContext({
       options: {},
-      deaths: { "mistral-vibe-work": { ...DEATH_ENTRY } },
+      deaths: { "mistral-vibe-alpha": { ...DEATH_ENTRY } },
     })
     await tui.setup(context)
     await new Promise((resolve) => setTimeout(resolve, 50))
@@ -135,7 +135,7 @@ test("tui stays silent for a credential death that was already notified", async 
   try {
     const { context, toasts, readKeys } = fakeContext({
       options: {},
-      deaths: { "mistral-vibe-work": { ...DEATH_ENTRY, lastNotifiedAt: 1700000001000 } },
+      deaths: { "mistral-vibe-alpha": { ...DEATH_ENTRY, lastNotifiedAt: 1700000001000 } },
     })
     await tui.setup(context)
     await new Promise((resolve) => setTimeout(resolve, 50))
@@ -166,7 +166,7 @@ test("the credentialToast option silences the credential-death check entirely", 
   try {
     const { context, toasts, readKeys } = fakeContext({
       options: { credentialToast: false },
-      deaths: { "mistral-vibe-work": { ...DEATH_ENTRY } },
+      deaths: { "mistral-vibe-alpha": { ...DEATH_ENTRY } },
     })
     await tui.setup(context)
     await new Promise((resolve) => setTimeout(resolve, 50))
