@@ -17,6 +17,7 @@ const {
 const { recordCatalogPrices, _resetPrices } = await import("../src/prices.ts")
 const { LOG_POINTERS } = await import("../src/report.ts")
 const { REQUIRED_VIBE_VERSION } = await import("@aiprimitivesstudio/mistral-vibe-runtime/runtime")
+const { USAGE_LIMIT_PROBE_MS } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
 
 // The pin and its gate line are DERIVED from the runtime (never a second stale
 // hardcode): a pin move cannot leave the display assertions behind again.
@@ -32,7 +33,7 @@ const HEADER_REFRESH =
 const HEADER_MODELS =
   "opencode-mistral-vibe models: the per-account lists below come from the plugin's in-memory catalogs."
 const FOOTER_STATUS =
-  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
+  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, usage limits, 429 cooldowns - to pick the account that serves each request."
 const FOOTER_MODELS =
   "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const NO_PRICE = "no price entry yet (a blank cost in OpenCode means the same - never free usage)"
@@ -214,6 +215,143 @@ test("cooldown lines: cooling until T with the rolling count, expired with a cou
   assert.ok(quiet.includes("  429 cooldown: none active, no recent 429s"))
 })
 
+// (3b) the usage-limit lines (the design's three concrete outputs, byte-exact)
+test("usage limit lines: limited with the real cause and probe cadence, none, and a failed state read with its real cause", async () => {
+  // The design's concrete instance: observed 2026-12-23T20:31:07.000Z, the
+  // hourly probe due in 41m 13s, 2 probes so far (the clock is fixed so the
+  // probe duration renders exactly like the design's example).
+  const OBSERVED = Date.parse("2026-12-23T20:31:07.000Z")
+  const PROBE_AT = OBSERVED + USAGE_LIMIT_PROBE_MS
+  const LIMITED_NOW = PROBE_AT - (41 * 60 + 13) * 1000
+  const limited = buildStatusMessage(
+    await collectStatus(
+      deps({
+        now: () => LIMITED_NOW,
+        autoState: () =>
+          autoWith({
+            usageLimited: {
+              message: "Vibe budget exhausted. Wait for your included usage to reset.",
+              status: 402,
+              at: OBSERVED,
+              nextProbeAt: PROBE_AT,
+              probes: 2,
+            },
+          }),
+      }),
+    ),
+  )
+  assert.ok(
+    limited.includes(
+      "  Usage limit: limited since 2026-12-23T20:31:07.000Z (real cause: Vibe budget exhausted. Wait for your included usage to reset. (status 402)); hourly probe in 41m 13s (2 probes so far)",
+    ),
+    `the limited line carries the API's own sentence verbatim, its status, the observation time and the probe cadence, got:\n${limited}`,
+  )
+  const budgetAt = limited.indexOf("  Budget:")
+  const usageAt = limited.indexOf("  Usage limit:")
+  const cooldownAt = limited.indexOf("  429 cooldown:")
+  assert.ok(
+    budgetAt > -1 && usageAt > budgetAt && cooldownAt > usageAt,
+    "the Usage limit line sits between the Budget line and the 429 cooldown line",
+  )
+  const none = buildStatusMessage(await collectStatus(deps()))
+  assert.ok(none.includes("  Usage limit: none"), "an account without the state renders the plain none line")
+  assert.ok(!none.includes("limited since"), "the none line never suggests a limit: the state is absent, not unknown")
+  const failed = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () => {
+          throw new Error("auto store exploded")
+        },
+      }),
+    ),
+  )
+  assert.ok(
+    failed.includes("  Usage limit: unknown (real cause: auto store exploded)"),
+    `a failed state read renders its real cause inline, got:\n${failed}`,
+  )
+})
+
+// (3c) the budget windows segment (the payload's per-window figures, names verbatim)
+test("the budget windows segment: per-window usage and resets render with verbatim names; the legacy shape renders exactly as today", async () => {
+  const windows = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({
+            budget: {
+              remaining: 256.02,
+              fetchedAt: NOW - 60_000,
+              resetAt: NOW + 52 * 3600 * 1000,
+              currency: "USD",
+              windows: [
+                {
+                  name: "month",
+                  amount: 300,
+                  used: 43.9795371,
+                  usage_percentage: 14.6598457,
+                  resets_at: "2026-12-05T19:00:00.000Z",
+                },
+                { name: "week", amount: 100, usage_percentage: 61.2, resets_at: "2026-12-03T20:12:00.000Z" },
+              ],
+            },
+            budgetFailures: 1,
+          }),
+      }),
+    ),
+  )
+  assert.ok(
+    windows.includes(
+      "  Budget: 256.02 USD remaining, resets in 52h 0m; windows: month 14.66% used (resets in 52h 0m), week 61.20% used (resets in 5h 12m); 1 failed fetches so far",
+    ),
+    `the windows segment renders after the reset and before the failure count, names verbatim, got:\n${windows}`,
+  )
+  // A window without resets_at (or with one already in the past) renders
+  // without the resets part: nothing is invented, nothing is dropped.
+  const partial = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({
+            budget: {
+              remaining: 256.02,
+              fetchedAt: NOW - 60_000,
+              currency: "USD",
+              windows: [
+                { name: "day", amount: 10, usage_percentage: 3 },
+                { name: "month", amount: 300, usage_percentage: 14.6598457, resets_at: "2026-12-01T00:00:00.000Z" },
+              ],
+            },
+          }),
+      }),
+    ),
+  )
+  assert.ok(
+    partial.includes("windows: day 3.00% used, month 14.66% used"),
+    `a window without a future reset renders its figures only, got:\n${partial}`,
+  )
+  // The legacy shape (no windows stored) and an empty windows array render
+  // exactly as today: no windows segment anywhere.
+  const legacy = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({ budget: { remaining: 12.5, fetchedAt: NOW - 60_000, resetAt: NOW + 3_900_000, currency: "EUR" } }),
+      }),
+    ),
+  )
+  assert.ok(legacy.includes("  Budget: 12.5 EUR remaining, resets in 1h 5m"))
+  assert.ok(!legacy.includes("windows:"), "the legacy shape never renders a windows segment")
+  const emptyWindows = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({ budget: { remaining: 12.5, fetchedAt: NOW - 60_000, currency: "EUR", windows: [] } }),
+      }),
+    ),
+  )
+  assert.ok(!emptyWindows.includes("windows:"), "an empty windows array renders no windows segment")
+})
+
 // (4) catalog source lines
 test("catalog source lines: remote/cache/local per account, not recorded, and the failure rendering", async () => {
   const message = buildStatusMessage(
@@ -348,6 +486,50 @@ test("the refresh summary: the post-refresh state, a failed budget with its real
     ),
   )
   assert.ok(failedCatalog.includes("catalog: unknown (real cause: catalog read exploded)"))
+})
+
+// (6b) the refresh summary's usage-limit branch (FIRST, after the catalog segment)
+test("the refresh summary renders the usage-limit state first: a fresh budget figure must not mask the newer limited state", async () => {
+  // The design's concrete instance (probe-in rendered through the existing
+  // formatDuration at a fixed clock): observed 2026-12-23T20:31:07.000Z,
+  // the hourly probe due in 41m 13s.
+  const OBSERVED = Date.parse("2026-12-23T20:31:07.000Z")
+  const PROBE_AT = OBSERVED + USAGE_LIMIT_PROBE_MS
+  const LIMITED_NOW = PROBE_AT - (41 * 60 + 13) * 1000
+  const limited = buildRefreshMessage(
+    await collectRefresh(
+      deps({
+        now: () => LIMITED_NOW,
+        autoState: () =>
+          autoWith({
+            budget: { remaining: 256.02, fetchedAt: LIMITED_NOW - 60_000, currency: "USD" },
+            usageLimited: {
+              message: "Vibe budget exhausted. Wait for your included usage to reset.",
+              status: 402,
+              at: OBSERVED,
+              nextProbeAt: PROBE_AT,
+              probes: 2,
+            },
+          }),
+      }),
+    ),
+  )
+  assert.ok(
+    limited.includes(
+      'Account "Mistral Vibe" (mistral-vibe): catalog cache, 2/3 models authenticated, usage limit: limited (real cause: Vibe budget exhausted. Wait for your included usage to reset. (status 402), hourly probe in 41m 13s)',
+    ),
+    `the limited branch renders after the catalog segment with the API's own sentence verbatim, got:\n${limited}`,
+  )
+  assert.ok(
+    !limited.includes("budget: 256.02"),
+    "the limited branch is FIRST: the fresh budget figure must not mask the newer limited state",
+  )
+  const unlimited = buildRefreshMessage(await collectRefresh(deps()))
+  assert.ok(
+    unlimited.includes("budget: 12.5 EUR remaining"),
+    "an account without the state keeps the exact budget rendering",
+  )
+  assert.ok(!unlimited.includes("usage limit: limited"), "no limited rendering without the state")
 })
 
 // (7) the models sections

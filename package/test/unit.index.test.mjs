@@ -1066,6 +1066,62 @@ test("a budget fetch answered without a budget event records the real cause", as
   }
 })
 
+test("fetchBudgetViaBridge maps the budget event's windows into the stored budget verbatim; the remaining computation and the 5-minute interval stay untouched", async () => {
+  process.env.FAKE_BRIDGE_SCENARIO = "budget-windows"
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(
+      () =>
+        autoState("mistral-vibe-a").budget?.windows !== undefined &&
+        autoState("mistral-vibe-b").budget?.windows !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the windows-bearing budget fetch" },
+    )
+    const budget = autoState("mistral-vibe-a").budget
+    // The payload's windows array rides into the stored budget verbatim: names
+    // and figures untouched, nothing dropped, nothing recomputed (the
+    // findings' live month entry plus the assumed week sibling).
+    assert.deepEqual(budget.windows, [
+      {
+        name: "month",
+        counts_for: "customer",
+        amount: 300.0,
+        used: 43.9795371,
+        usage_percentage: 14.6598457,
+        included: true,
+        resets_at: "2026-12-26T00:00:00Z",
+      },
+      {
+        name: "week",
+        counts_for: "customer",
+        amount: 100.0,
+        used: 61.2,
+        usage_percentage: 61.2,
+        included: true,
+        resets_at: "2026-12-28T09:00:00Z",
+      },
+    ])
+    assert.equal(
+      budget.remaining,
+      5.75,
+      "the remaining computation stays the top-level one (initial_budget * (1 - usage_percentage / 100))",
+    )
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+  // The 5-minute budget cadence interval is untouched: the usage-limit probe
+  // rides refreshBudgets on the existing cadence, no new timer machinery.
+  const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8")
+  assert.ok(
+    source.includes("setInterval(() => void router.refreshBudgets(), BUDGET_TTL_MS)"),
+    "the budget cadence interval keeps registering at BUDGET_TTL_MS",
+  )
+})
+
 test("the 30-minute catalog tick refreshes every account's catalog and teardown clears it", async () => {
   const { _setCatalogTick, CATALOG_REFRESH_MS } = await import("../src/index.ts")
   let trigger
@@ -1413,11 +1469,11 @@ test("the registered commands and the help content stay in sync (both directions
 // --- the visibility commands (plan-visibility-commands.md T3) ---
 
 const STATUS_DESCRIPTION =
-  "Show per-account connection, budget, cooldowns, catalog sources, the runtime line and the zero-spend health probes"
+  "Show per-account connection, budget, usage limits, cooldowns, catalog sources, the runtime line and the zero-spend health probes"
 const MODELS_DESCRIPTION = "List each account's models with costs and authenticated state"
 const REFRESH_DESCRIPTION = "Refresh every account's catalog and budget now, then summarize"
 const STATUS_FOOTER =
-  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
+  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, usage limits, 429 cooldowns - to pick the account that serves each request."
 const MODELS_FOOTER =
   "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const SKIP_REASON =

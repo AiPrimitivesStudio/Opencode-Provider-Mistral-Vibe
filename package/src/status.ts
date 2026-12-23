@@ -1,7 +1,11 @@
 import { spawn } from "node:child_process"
 import { readFile, stat } from "node:fs/promises"
 import type { Account, ResolvedConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
-import { autoState as readAutoState, type AutoAccountState } from "@aiprimitivesstudio/mistral-vibe-runtime/auto"
+import {
+  autoState as readAutoState,
+  type AutoAccountState,
+  type BudgetWindow,
+} from "@aiprimitivesstudio/mistral-vibe-runtime/auto"
 import { environment, run } from "@aiprimitivesstudio/mistral-vibe-runtime/process"
 import {
   REQUIRED_VIBE_VERSION,
@@ -112,6 +116,8 @@ export interface RefreshAccount {
 
 /** Everything the refresh summary is built from. */
 export interface RefreshData {
+  /** The clock (the limited branch renders the probe-in duration against it). */
+  now: number
   auto: Field<ResolvedConfig["auto"]>
   accounts: Field<RefreshAccount[]>
 }
@@ -362,7 +368,7 @@ const REFRESH_HEADER =
 const MODELS_HEADER =
   "opencode-mistral-vibe models: the per-account lists below come from the plugin's in-memory catalogs."
 const FOOTER =
-  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, 429 cooldowns - to pick the account that serves each request."
+  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, usage limits, 429 cooldowns - to pick the account that serves each request."
 const MODELS_FOOTER =
   "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const NO_PRICE = "no price entry yet (a blank cost in OpenCode means the same - never free usage)"
@@ -482,8 +488,15 @@ const renderBudget = (auto: Field<Readonly<AutoAccountState>>, now: number): str
         : `${budget.remaining} remaining (currency not recorded)`
     const reset =
       budget.resetAt !== undefined && budget.resetAt > now ? `, resets in ${formatDuration(budget.resetAt - now)}` : ""
+    // The payload's per-window figures (the windows array), names verbatim
+    // from the payload - never interpreted, never switched on: only windows
+    // with a future reset render their resets-in, nothing is invented.
+    const windows =
+      budget.windows !== undefined && budget.windows.length > 0
+        ? `; windows: ${budget.windows.map((window) => renderBudgetWindow(window, now)).join(", ")}`
+        : ""
     const failures = state.budgetFailures > 0 ? `; ${state.budgetFailures} failed fetches so far` : ""
-    return `${base}${reset}${failures}`
+    return `${base}${reset}${windows}${failures}`
   }
   if (state.budgetError) {
     const cause =
@@ -492,6 +505,18 @@ const renderBudget = (auto: Field<Readonly<AutoAccountState>>, now: number): str
     return `unknown (real cause: ${cause})`
   }
   return "unknown (no budget was fetched yet)"
+}
+
+/** One budget window's figures, the name verbatim from the payload (never interpreted). */
+const renderBudgetWindow = (window: BudgetWindow, now: number): string => {
+  const resetAt =
+    typeof window.resets_at === "number"
+      ? window.resets_at
+      : window.resets_at !== undefined
+        ? Date.parse(window.resets_at)
+        : undefined
+  const reset = resetAt !== undefined && resetAt > now ? ` (resets in ${formatDuration(resetAt - now)})` : ""
+  return `${window.name} ${window.usage_percentage.toFixed(2)}% used${reset}`
 }
 
 const renderCooldown = (auto: Field<Readonly<AutoAccountState>>, now: number): string => {
@@ -504,6 +529,22 @@ const renderCooldown = (auto: Field<Readonly<AutoAccountState>>, now: number): s
   return `none active, ${count}`
 }
 
+/**
+ * The usage-limit state line: the API's own recorded sentence verbatim with
+ * its status, the observation time and the hourly probe cadence (never
+ * masked, never reworded); the plain none line without the state; the state
+ * read's real failure inline when the read failed.
+ */
+const renderUsageLimit = (auto: Field<Readonly<AutoAccountState>>, now: number): string => {
+  if (!auto.ok) return `unknown (real cause: ${auto.cause})`
+  const limited = auto.value.usageLimited
+  if (limited === undefined) return "none"
+  return (
+    `limited since ${new Date(limited.at).toISOString()} (real cause: ${limited.message} (status ${limited.status})); ` +
+    `hourly probe in ${formatDuration(limited.nextProbeAt - now)} (${limited.probes} probes so far)`
+  )
+}
+
 const renderStatusAccount = (account: StatusAccount, now: number): string[] => {
   const state = account.connected.ok
     ? account.connected.value
@@ -514,6 +555,7 @@ const renderStatusAccount = (account: StatusAccount, now: number): string[] => {
     `Account "${account.name}" (${account.id}): ${state}`,
     `  Models: ${renderModelsCount(account.catalog)}`,
     `  Budget: ${renderBudget(account.auto, now)}`,
+    `  Usage limit: ${renderUsageLimit(account.auto, now)}`,
     `  429 cooldown: ${renderCooldown(account.auto, now)}`,
   ]
 }
@@ -658,12 +700,20 @@ export async function collectRefresh(deps: StatusDeps = {}): Promise<RefreshData
         ),
       }
     : { ok: false, cause: accounts.cause }
-  return { auto, accounts: refreshAccounts }
+  return { now: merged.now(), auto, accounts: refreshAccounts }
 }
 
-const renderBudgetState = (auto: Field<Readonly<AutoAccountState>>): string => {
+const renderBudgetState = (auto: Field<Readonly<AutoAccountState>>, now: number): string => {
   if (!auto.ok) return `budget: unknown (real cause: ${auto.cause})`
   const state = auto.value
+  // The usage-limited state renders FIRST: it is the truth about serving, and
+  // a fresh budget figure (the very thing the ping-pong bug fed on) must
+  // never mask a newer limited state. The API's own recorded sentence rides
+  // verbatim with its status and the hourly probe cadence.
+  if (state.usageLimited) {
+    const cause = `${state.usageLimited.message} (status ${state.usageLimited.status})`
+    return `usage limit: limited (real cause: ${cause}, hourly probe in ${formatDuration(state.usageLimited.nextProbeAt - now)})`
+  }
   // A failure NEWER than the last good snapshot is the state after the
   // refresh - the stale remaining value must not mask it; an OLDER failure
   // under a fresher snapshot is superseded (the last good fetch keeps ruling).
@@ -676,11 +726,11 @@ const renderBudgetState = (auto: Field<Readonly<AutoAccountState>>): string => {
   return "budget: unknown (no budget was fetched yet)"
 }
 
-const renderRefreshAccount = (account: RefreshAccount): string => {
+const renderRefreshAccount = (account: RefreshAccount, now: number): string => {
   const catalog = account.catalog.ok
     ? `catalog ${account.catalog.value.source ?? "not recorded"}, ${account.catalog.value.authenticated}/${account.catalog.value.total} models authenticated`
     : `catalog: unknown (real cause: ${account.catalog.cause})`
-  return `Account "${account.name}" (${account.id}): ${catalog}, ${renderBudgetState(account.auto)}`
+  return `Account "${account.name}" (${account.id}): ${catalog}, ${renderBudgetState(account.auto, now)}`
 }
 
 /** Assembles the ONE refresh summary: header, per-account lines, the budget-refresh line. */
@@ -689,7 +739,7 @@ export function buildRefreshMessage(data: RefreshData): string {
   if (!data.accounts.ok) lines.push(`Accounts: unavailable (real cause: ${data.accounts.cause})`)
   else if (data.accounts.value.length === 0)
     lines.push("Accounts: 0 accounts configured - add one with /opencode-mistral-vibe:accounts add <name>")
-  else lines.push(...data.accounts.value.map(renderRefreshAccount))
+  else lines.push(...data.accounts.value.map((account) => renderRefreshAccount(account, data.now)))
   lines.push("")
   lines.push(
     data.auto.ok

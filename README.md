@@ -17,12 +17,6 @@ On the machine running the OpenCode server:
 opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@latest
 ```
 
-or straight from the GitHub repository:
-
-```sh
-opencode plugin add "github:AiPrimitivesStudio/Opencode-Provider-Mistral-Vibe#main::path:package"
-```
-
 `@latest` rides the newest release, and opencode's update check (about every 24 hours) takes new versions on its own; a pinned version never moves on its own - it changes only when you edit the install spec (see [Pinning a version](#pinning-a-version)).
 
 ### 2. Add an account and sign in
@@ -35,8 +29,6 @@ Every account is a named account with its own credential store. Run inside OpenC
 
 The agent adds the config entry and the guided sign-in launches: a browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform. To sign in to a configured account again: `/opencode-mistral-vibe:accounts login Personal`. Already signed in with the `vibe` CLI on this machine? Add the account with `--copy-login` to copy that existing login into the new account's own store before the sign-in - the original store is only ever read, never modified.
 
-Upgrading from an earlier version of this plugin? Every account is now a named account with its own credential store: the plugin no longer reads the original `~/.vibe` login, so sign in fresh into each account's own store (`accounts add <name> --copy-login` copies the existing login over once), and every unprefixed model reference moves - `mistral-vibe/<model>` becomes `mistral-vibe/<slug>/<model>`; see the [migration table](docs/reference.md#migrating-from-v1x).
-
 ### 3. Pick a model and go
 
 Sign in: `/connect` -> **Mistral Vibe · <Account>** -> **Sign in to Mistral Vibe** (the card runs the same headless Vibe login as `/opencode-mistral-vibe:accounts login <name>`), then pick a model in `/models`. The card is one ACCOUNT of the single **Mistral Vibe** provider - never connect the built-in **Mistral** provider, which is a different thing and would add a second Mistral entry.
@@ -44,11 +36,11 @@ Sign in: `/connect` -> **Mistral Vibe · <Account>** -> **Sign in to Mistral Vib
 ### 4. More (optional)
 
 - Another Vibe plan: `/opencode-mistral-vibe:accounts add Work` - the config entry and the guided sign-in happen for you, and its models appear as `work/<model>` inside the Mistral Vibe provider ([multi-account guide](docs/reference.md#multiple-accounts)).
-- Health at a glance: `/opencode-mistral-vibe:status`. Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
+- Health at a glance: `/opencode-mistral-vibe:status` shows each account's budget, its `Usage limit:` line (entered by the observed usage-limit error class - never a period name - with the API's sentence and status verbatim plus the hourly probe when limited, `none`, or `unknown` with the state read's real failure) and, when the payload carries them, a `windows:` segment on the Budget line rendering each window name verbatim (`month 14.66% used (resets in 2d 4h), week 61.20% used (resets in 5h 12m)`). Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
 
 ### Pinning a version
 
-Install from a tag (`#v1.1.0::path:package`, or the npm spec with an exact version) to stay on it: the updater never moves a pinned install - it changes only when you edit the install spec yourself. Ride the newest with `@aiprimitivesstudio/opencode-mistral-vibe@latest` or `#latest` - those the update check keeps current. `#main` follows the branch.
+Install with an exact version (`@aiprimitivesstudio/opencode-mistral-vibe@5.1.2`) to stay on it: the updater never moves a pinned install - it changes only when you edit the install spec yourself. Ride the newest with `@aiprimitivesstudio/opencode-mistral-vibe@latest` - the update check keeps it current.
 
 ## How it works
 
@@ -93,7 +85,7 @@ Store naming, the onboarding flow and the per-account rules: [docs/reference.md]
 
 ## Update notifications
 
-- A newer plugin version surfaces as a toast at most once every 30 days per client, showing the new version and the upgrade command. On a following install (`@aiprimitivesstudio/opencode-mistral-vibe@latest`, `#latest`, `#main`) the update check then takes the new version on its own; on a pinned install nothing moves by itself - the toast is the whole mechanism, and you take the update by editing the install spec.
+- A newer plugin version surfaces as a toast at most once every 30 days per client, showing the new version and the upgrade command. On a following install (`@aiprimitivesstudio/opencode-mistral-vibe@latest`) the update check then takes the new version on its own; on a pinned install nothing moves by itself - the toast is the whole mechanism, and you take the update by editing the install spec.
 - `updateCheck: false` silences it; `/opencode-mistral-vibe:version` shows the installed and latest versions on demand.
 
 ## When something fails

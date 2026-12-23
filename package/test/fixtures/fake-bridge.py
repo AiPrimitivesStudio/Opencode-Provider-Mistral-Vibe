@@ -253,6 +253,41 @@ elif scenario == "budget-error":
             "url": "https://api.mistral.ai/v1/billing/budget",
         }
     )
+elif scenario == "budget-windows":
+    # The windows-bearing budget answer (the findings' live month entry plus
+    # the assumed week sibling): budget requests answer with the full
+    # per-window figures, probes keep answering with the catalog so the
+    # setup refresh stays healthy.
+    if request.get("type") == "budget":
+        send(
+            dict(
+                BUDGET,
+                windows=[
+                    {
+                        "name": "month",
+                        "counts_for": "customer",
+                        "amount": 300.0,
+                        "used": 43.9795371,
+                        "usage_percentage": 14.6598457,
+                        "included": True,
+                        "resets_at": "2026-12-26T00:00:00Z",
+                    },
+                    {
+                        "name": "week",
+                        "counts_for": "customer",
+                        "amount": 100.0,
+                        "used": 61.2,
+                        "usage_percentage": 61.2,
+                        "included": True,
+                        "resets_at": "2026-12-28T09:00:00Z",
+                    },
+                ],
+            )
+        )
+    elif request.get("type") == "probe":
+        send(CATALOG)
+    else:
+        send(RESULT)
 elif scenario == "env-echo":
     send(dict(RESULT, parts=[{"type": "text", "text": os.environ.get("VIBE_FILE_KEYRING_PATH", "<unset>")}]))
 elif scenario == "catalog-appears":
