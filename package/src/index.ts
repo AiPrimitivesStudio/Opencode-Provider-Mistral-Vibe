@@ -585,6 +585,11 @@ export default Plugin.define({
               : typeof budget.reset_at === "string"
                 ? Date.parse(budget.reset_at)
                 : 0,
+          // The payload's per-window figures ride through verbatim (names
+          // never interpreted, nothing dropped): the auto route's usage-limit
+          // probe and the status surfaces read them; the remaining
+          // computation above stays the top-level one.
+          ...(budget.windows !== undefined && { windows: budget.windows }),
         }
       }
       autoRouter = createAutoRouter({
@@ -765,7 +770,7 @@ export default Plugin.define({
       editor.add({
         name: "opencode-mistral-vibe:status",
         description:
-          "Show per-account connection, budget, cooldowns, catalog sources, the runtime line and the zero-spend health probes",
+          "Show per-account connection, budget, usage limits, cooldowns, catalog sources, the runtime line and the zero-spend health probes",
         execute: async (input) => {
           const steer = (text: string) =>
             ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
