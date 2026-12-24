@@ -8,13 +8,16 @@ import {
   type CredentialDeps,
 } from "./credential.js"
 import { checkUpdate, markNotified, pluginVersion, shouldNotify, type UpdateState } from "./update.js"
+import { registerUsageSurfaces } from "./tui-usage.tsx"
 
 // The TUI part of the plugin: the new-version toast and the credential-death
-// toast. The checks and their gates live in src/update.ts and src/credential.ts
-// (surface-agnostic); this part owns the display and its own durable stores.
-// At most one update toast per 30-day window while an update is available
-// (the 'updateCheck' option silences it), and exactly one toast per recorded
-// credential death (the 'credentialToast' option silences that).
+// toast, plus the usage surfaces (the sidebar per-account block and the two
+// footer status lines, wired in src/tui-usage.tsx with all display wording in
+// src/usage.ts). The checks and their gates live in src/update.ts and
+// src/credential.ts (surface-agnostic); this part owns the display and its own
+// durable stores. At most one update toast per 30-day window while an update is
+// available (the 'updateCheck' option silences it), and exactly one toast per
+// recorded credential death (the 'credentialToast' option silences that).
 
 /** The credential-death store's shape: per-account entries keyed by account id. */
 type CredentialDeaths = Record<string, CredentialDeathState>
@@ -50,7 +53,13 @@ export default Plugin.define({
         void markDeathNotified(deps, accountId)
       }
     }
-    if (!config.updateCheck) return
+    // The usage surfaces (src/tui-usage.tsx), claimed after the toast setup: a
+    // zero-account config claims nothing, so this is a no-op there.
+    const unregisters = registerUsageSurfaces(context)
+    const cleanup = () => {
+      for (const off of unregisters) off()
+    }
+    if (!config.updateCheck) return cleanup
     const [state, mutate] = context.storage.store<UpdateState>("update", { initial: { lastCheck: 0 } })
     const deps = {
       read: async () => ({ ...state }) as UpdateState,
@@ -70,5 +79,6 @@ export default Plugin.define({
       })
       void markNotified(deps)
     })
+    return cleanup
   },
 })

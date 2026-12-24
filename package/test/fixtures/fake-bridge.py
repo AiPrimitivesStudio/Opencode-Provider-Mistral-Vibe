@@ -148,34 +148,65 @@ def _release_probe_lock(lock_file):
         pass
 
 
+def _locked_bump(counter_file):
+    """File-backed read-modify-write returning the count before the bump.
+
+    The file-backed count survives process boundaries (the pool's cold spawns
+    and warm workers alike). The read-modify-write is locked: the two-account
+    refresh runs both bridge workers concurrently, and without the lock both
+    can read the counter before either writes - sharing an index and losing
+    an increment.
+    """
+    lock_file = counter_file + ".lock"
+    locked = _acquire_probe_lock(lock_file)
+    try:
+        try:
+            with open(counter_file) as handle:
+                count = int(handle.read().strip() or "0")
+        except (OSError, ValueError):
+            count = 0
+        with open(counter_file, "w") as handle:
+            handle.write(str(count + 1))
+    finally:
+        if locked:
+            _release_probe_lock(lock_file)
+    return count
+
+
 def next_catalog_probe():
     """Probe index of a catalog-appears request (0 = the first probe).
 
     File-backed (FAKE_BRIDGE_CATALOG_COUNTER_FILE) when the test provides a
     counter file, so the count survives process boundaries; otherwise in-process.
-    The file-backed read-modify-write is locked: the two-account refresh runs
-    both bridge workers concurrently, and without the lock both can read the
-    counter before either writes - sharing an index and losing an increment.
     """
     global catalog_probes
     counter_file = os.environ.get("FAKE_BRIDGE_CATALOG_COUNTER_FILE")
     if counter_file:
-        lock_file = counter_file + ".lock"
-        locked = _acquire_probe_lock(lock_file)
-        try:
-            try:
-                with open(counter_file) as handle:
-                    count = int(handle.read().strip() or "0")
-            except (OSError, ValueError):
-                count = 0
-            with open(counter_file, "w") as handle:
-                handle.write(str(count + 1))
-        finally:
-            if locked:
-                _release_probe_lock(lock_file)
-        return count
+        return _locked_bump(counter_file)
     count = catalog_probes
     catalog_probes += 1
+    return count
+
+
+# Budget round-trips served by THIS process; the file-backed path below makes
+# the count deterministic across the pool's cold spawns and warm workers, so a
+# test can assert EXACTLY one round-trip per account per refresh.
+budget_round_trips = 0
+
+
+def next_budget_round_trip():
+    """Round-trip index of a budget request (0 = the first one).
+
+    File-backed (FAKE_BRIDGE_BUDGET_COUNTER_FILE) when the test provides a
+    counter file; otherwise in-process. Counted for every budget request in
+    every scenario, before the scenario answers.
+    """
+    global budget_round_trips
+    counter_file = os.environ.get("FAKE_BRIDGE_BUDGET_COUNTER_FILE")
+    if counter_file:
+        return _locked_bump(counter_file)
+    count = budget_round_trips
+    budget_round_trips += 1
     return count
 
 
@@ -200,6 +231,11 @@ if request.get("pidFile"):
         handle.write(str(os.getpid()))
 
 scenario = request.get("scenario")
+
+# Count every budget round-trip (any scenario) so tests can pin the cadence's
+# fetch discipline: exactly one per account per refresh.
+if request.get("type") == "budget":
+    next_budget_round_trip()
 
 if scenario == "invalid-json":
     sys.stdout.write("this is not json\n")

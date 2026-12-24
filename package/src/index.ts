@@ -1,7 +1,14 @@
 import { Credential, Model, Plugin, Provider } from "@opencode/plugin"
 import { stat } from "node:fs/promises"
 import { Schema } from "effect"
-import { BUDGET_TTL_MS, createAutoRouter, resetAutoState } from "@aiprimitivesstudio/mistral-vibe-runtime/auto"
+import {
+  BUDGET_TTL_MS,
+  autoState,
+  createAutoRouter,
+  recordBudget,
+  resetAutoState,
+  type BudgetFetch,
+} from "@aiprimitivesstudio/mistral-vibe-runtime/auto"
 import { PACKAGE, VibeModel } from "./model.js"
 import {
   accountSlug,
@@ -62,6 +69,16 @@ import {
 } from "./status.js"
 import { offered } from "@aiprimitivesstudio/mistral-vibe-runtime/efforts"
 import { priceFor, recordCatalogPrices, _resetPrices } from "./prices.js"
+import {
+  USAGE_RPC,
+  buildUsageSnapshot,
+  percentRemaining,
+  recordUsage,
+  recordUsageError,
+  resetUsageStore,
+  usageRecord,
+  type UsageSnapshot,
+} from "./usage.js"
 
 const apiCost = (modelID: string): Model.Cost[] => {
   // Live price fetched by the bridge with the catalog; no static table, so
@@ -237,6 +254,9 @@ export default Plugin.define({
     // Wipe any auto state a previous plugin instance left behind (budgets,
     // 429 cooldowns, in-flight budget fetches): a reload starts clean.
     resetAutoState()
+    // Same for the plugin-local usage figures: the next setup fetch
+    // repopulates them, so a reload never renders a previous config's data.
+    resetUsageStore()
     // Same for the live price store: it is re-seeded from the persisted
     // catalogs below and refreshed with every catalog probe.
     _resetPrices()
@@ -551,32 +571,29 @@ export default Plugin.define({
           )
       }
     }
-    // The derived auto route's budget cadence and router: the single hook
-    // above routes each auto/ request through this router (budget-ranked,
-    // 429-aware), which runs it on the selected account's own bridge
-    // environment - the account's prewarmed pool serves it unchanged.
-    let budgetTimer: ReturnType<typeof setInterval> | undefined
-    // The router's budget refresh, exposed to the on-demand refresh command;
-    // undefined without the auto route (budgets are only fetched for its
-    // account ranking).
-    let refreshBudgets: (() => Promise<void>) | undefined
-    if (config.auto) {
-      // The router's budget fetch: one bridge round-trip per account with the
-      // account's own credential environment. The bridge answers with a
-      // terminal budget event; every failure propagates so the store records
-      // the real cause (never masked).
-      const fetchBudgetViaBridge = async (account: Account) => {
-        let budget: Extract<Event, { type: "budget" }> | undefined
-        await run(
-          { type: "budget" },
-          (event) => {
-            if (event.type === "budget") budget = event
-          },
-          AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
-          account,
-        )
-        if (!budget) throw new Error(`The Mistral Vibe bridge returned no budget for account "${account.id}"`)
-        return {
+    // The budget fetch, extracted from the auto-only block (design D1 item
+    // (1)): the round-trip and the mapping are VERBATIM - one zero-completion
+    // bridge run per account with the account's own credential environment
+    // and the 10-second timeout, remaining computed from the top-level
+    // figures, reset_at parsed from either wire form, windows verbatim. The
+    // event's own usage_percentage and currency ride alongside the mapped
+    // BudgetFetch: they are the two payload figures the mapped shape never
+    // carried, and the wrapper below records them plugin-side.
+    const fetchBudgetViaBridge = async (
+      account: Account,
+    ): Promise<{ budget: BudgetFetch; usagePercentage: number; currency?: string }> => {
+      let budget: Extract<Event, { type: "budget" }> | undefined
+      await run(
+        { type: "budget" },
+        (event) => {
+          if (event.type === "budget") budget = event
+        },
+        AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
+        account,
+      )
+      if (!budget) throw new Error(`The Mistral Vibe bridge returned no budget for account "${account.id}"`)
+      return {
+        budget: {
           remaining: Math.max(0, budget.initial_budget * (1 - budget.usage_percentage / 100)),
           // reset_at is informational only, never a selection input.
           resetAt:
@@ -590,26 +607,139 @@ export default Plugin.define({
           // probe and the status surfaces read them; the remaining
           // computation above stays the top-level one.
           ...(budget.windows !== undefined && { windows: budget.windows }),
-        }
+        },
+        usagePercentage: budget.usage_percentage,
+        ...(budget.currency !== undefined && { currency: budget.currency }),
       }
+    }
+    // The fetchUsage wrapper: every budget fetch - the router's and the
+    // refresher's - rides this one seam. On success it records the display
+    // figures into the plugin-local store (the percent is the one field the
+    // runtime store never keeps, computed from the event's own
+    // usage_percentage); on failure it records the real cause and RETHROWS,
+    // so every existing consumer's error handling is byte-identical.
+    // BudgetFetch's shape and values are unchanged, so the router's inputs
+    // are unchanged.
+    const fetchUsage = async (account: Account): Promise<BudgetFetch> => {
+      try {
+        const fetched = await fetchBudgetViaBridge(account)
+        recordUsage(account, {
+          percentRemaining: percentRemaining(fetched.usagePercentage),
+          remaining: fetched.budget.remaining,
+          ...(fetched.currency !== undefined && { currency: fetched.currency }),
+          ...(fetched.budget.resetAt !== undefined && { resetAt: fetched.budget.resetAt }),
+          fetchedAt: Date.now(),
+          ...(fetched.budget.windows !== undefined && { windows: fetched.budget.windows }),
+        })
+        return fetched.budget
+      } catch (error) {
+        recordUsageError(account.id, error)
+        throw error
+      }
+    }
+    // The derived auto route's router: the single hook above routes each
+    // auto/ request through this router (budget-ranked, 429-aware), which
+    // runs it on the selected account's own bridge environment - the
+    // account's prewarmed pool serves it unchanged.
+    // The budget refresh, exposed to the on-demand refresh command: under the
+    // auto route EXACTLY the router's refresh (it keeps owning the TTL filter,
+    // the hourly usage-limit probes and every selection input); without it the
+    // same fetch round-trip runs for EVERY configured account and records
+    // into the same runtime store through the runtime's exported
+    // recordBudget - one store of truth for remaining and errors across
+    // configs, the figures and the real causes recorded plugin-side.
+    let refreshBudgets: () => Promise<void>
+    if (config.auto) {
       autoRouter = createAutoRouter({
         accounts: config.accounts,
         // The catalogs map is seeded for every configured account at setup,
         // so the lookup cannot miss.
         hasModel: (accountId, modelId) =>
           catalogs.get(accountId)!.models.some((model) => model.id === modelId && model.authenticated === true),
-        fetchBudget: fetchBudgetViaBridge,
+        fetchBudget: fetchUsage,
         refreshCatalogs: refreshAllCatalogs,
       })
       const router = autoRouter
       refreshBudgets = () => router.refreshBudgets()
-      // Budget cadence: one fetch at setup (fire-and-forget) and a refresh
-      // every 5 minutes; failures are recorded with their real cause and
-      // serving continues regardless.
-      void router.refreshBudgets()
-      budgetTimer = setInterval(() => void router.refreshBudgets(), BUDGET_TTL_MS)
-      budgetTimer.unref()
+    } else {
+      // The non-auto refresher: Promise.allSettled with a per-account
+      // try/catch keeps serving running regardless, every failure recorded
+      // with its real cause (the wrapper already recorded it verbatim).
+      refreshBudgets = async () => {
+        await Promise.allSettled(
+          config.accounts.map(async (account) => {
+            try {
+              recordBudget(account.id, await fetchUsage(account))
+            } catch {
+              // The error is already recorded verbatim by the wrapper.
+            }
+          }),
+        )
+      }
     }
+    // The usage RPC port (design D1 items (3) and (4)): the method always
+    // serves the fresh build from the live stores; at COLD START (no fetch
+    // completed yet for this instance, every account still pending) it serves
+    // the DURABLE usage-snapshot copy written by the last publish (it carries
+    // its own generatedAt so the surfaces can render its age honestly); with
+    // no durable copy either, the honest all-pending snapshot is the answer.
+    // The TUI never reads server storage as a live store: the durable write
+    // is only this fallback, served THROUGH the method.
+    const usageRpc = await ctx.rpc.register(USAGE_RPC, {
+      snapshot: async () => {
+        const built = buildUsageSnapshot({
+          accounts: config.accounts,
+          readUsage: usageRecord,
+          readRuntimeState: autoState,
+          auto: config.auto !== undefined,
+          now: Date.now(),
+        })
+        const empty = built.accounts.every(
+          (account) =>
+            account.percentRemaining === undefined && account.error === undefined && account.usageLimited === undefined,
+        )
+        if (!empty) return built
+        const stored = (await ctx.storage.get("usage-snapshot")) as UsageSnapshot | undefined
+        return stored ?? built
+      },
+    })
+    // Publish the usage snapshot after every plugin-owned budget refresh: the
+    // durable storage copy FIRST (the cold-start fallback above), then the
+    // updated event. Publication honestly does NOT ride the router's internal
+    // lazy invocations: the interval publishes at the same 5-minute cadence
+    // regardless, and the method always serves the live store, so a pull
+    // never goes stale.
+    const publishSnapshot = async () => {
+      const snapshot = buildUsageSnapshot({
+        accounts: config.accounts,
+        readUsage: usageRecord,
+        readRuntimeState: autoState,
+        auto: config.auto !== undefined,
+        now: Date.now(),
+      })
+      await ctx.storage.set("usage-snapshot", snapshot)
+      await usageRpc?.events.emit("updated", snapshot)
+    }
+    // The refresh-then-publish path shared by the setup fetch and the
+    // interval tick. A publish failure logs its real cause and never breaks
+    // the cadence (the refreshes themselves never reject: both refreshers
+    // settle all their accounts).
+    const refreshAndPublish = async () => {
+      await refreshBudgets()
+      await publishSnapshot().catch((error: unknown) => {
+        console.error(
+          "Mistral Vibe usage snapshot publish failed",
+          error instanceof Error ? error.message : String(error),
+        )
+      })
+    }
+    // Budget cadence: one fetch at setup (fire-and-forget) and a refresh
+    // every 5 minutes, for every configured account (auto or not); each round
+    // publishes the usage snapshot. Failures are recorded with their real
+    // cause and serving continues regardless.
+    void refreshAndPublish()
+    const budgetTimer = setInterval(() => void refreshAndPublish(), BUDGET_TTL_MS)
+    budgetTimer.unref()
     const events = (async () => {
       for await (const event of ctx.event.subscribe({ types: ["credential.switched"], signal: abort.signal })) {
         if (event.type !== "credential.switched") continue
@@ -820,12 +950,15 @@ export default Plugin.define({
             ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
           try {
             // The SAME refresh paths the 30-minute catalog tick and the
-            // 5-minute budget cadence use; both record every failure with its
-            // real cause (the summary below renders the recorded state), so a
-            // rejection here is defensive and logged - never rethrown, the
-            // command still steers its one message.
+            // 5-minute budget cadence use - now unconditional for the budgets
+            // (the cadence is always-on) and followed by the usage-snapshot
+            // publish; both record every failure with their real cause (the
+            // summary below renders the recorded state), so a rejection here is
+            // defensive and logged - never rethrown, the command still steers
+            // its one message.
             await refreshAllCatalogs()
-            if (config.auto && refreshBudgets) await refreshBudgets()
+            await refreshBudgets()
+            await publishSnapshot()
           } catch (error) {
             console.error("Mistral Vibe refresh command failed", error instanceof Error ? error.message : String(error))
           }
@@ -1074,12 +1207,14 @@ export default Plugin.define({
     })
     return async () => {
       catalogTimer.clear()
-      if (budgetTimer) clearInterval(budgetTimer)
+      clearInterval(budgetTimer)
       abort.abort()
       shutdown()
       await events
-      // Wipe the auto state last: nothing recorded during teardown survives.
+      // Wipe the auto state and the plugin-local usage figures last: nothing
+      // recorded during teardown survives.
       resetAutoState()
+      resetUsageStore()
     }
   },
 })

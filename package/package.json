@@ -43,19 +43,21 @@
   "scripts": {
     "test": "node --import ./test/loader.mjs --experimental-transform-types --test \"test/*.test.mjs\"",
     "test:unit": "node --import ./test/loader.mjs --experimental-transform-types --test \"test/unit*.test.mjs\"",
-    "coverage:unit": "c8 --check-coverage --lines 95 --branches 90 --all --include \"src/**/*.ts\" --reporter=text --reporter=text-summary node --import ./test/loader.mjs --experimental-transform-types --test \"test/unit*.test.mjs\"",
+    "coverage:unit": "c8 --check-coverage --lines 95 --branches 90 --all --include \"src/**/*.ts\" --include \"src/**/*.tsx\" --reporter=text --reporter=text-summary node --import ./test/loader.mjs --experimental-transform-types --test \"test/unit*.test.mjs\"",
     "test:e2e": "node --import ./test/loader.mjs --experimental-transform-types --test \"test/bridge*.test.mjs\" \"test/e2e*.test.mjs\"",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "coverage": "c8 --check-coverage --lines 95 --branches 90 --all --include \"src/**/*.ts\" --reporter=text --reporter=text-summary node --import ./test/loader.mjs --experimental-transform-types --test \"test/*.test.mjs\"",
+    "coverage": "c8 --check-coverage --lines 95 --branches 90 --all --include \"src/**/*.ts\" --include \"src/**/*.tsx\" --reporter=text --reporter=text-summary node --import ./test/loader.mjs --experimental-transform-types --test \"test/*.test.mjs\"",
     "dev": "node ../../../scripts/dev.mjs",
     "publish:live": "node ../../../scripts/publish.mjs --live-name mistral-vibe",
     "prepublishOnly": "node ../scripts/npm-readme.mjs"
   },
   "peerDependencies": {
     "@opencode/plugin": "^2.2.5",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
     "effect": "^4.0.0",
     "solid-js": "^1.9.0"
   },
@@ -66,6 +68,9 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@opencode/theme": "2.4.2",
+    "@opentui/core": "0.9.9",
+    "@opentui/solid": "0.9.9",
     "@types/node": "^24.0.0",
     "c8": "^12.0.0",
     "effect": "^4.1.0",

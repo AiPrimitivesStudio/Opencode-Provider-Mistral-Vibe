@@ -745,7 +745,7 @@ export function buildRefreshMessage(data: RefreshData): string {
     data.auto.ok
       ? data.auto.value
         ? "Budget refresh: ran (the same fetch the 5-minute auto cadence uses)."
-        : "Budget refresh: skipped - no auto route is configured (2+ accounts derive it; budgets are only fetched for its account ranking)."
+        : "Budget refresh: ran (the same fetch the 5-minute cadence uses for every account)."
       : `Budget refresh: unknown (real cause: ${data.auto.cause})`,
   )
   return lines.join("\n")
