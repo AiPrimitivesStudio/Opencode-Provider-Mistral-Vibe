@@ -58,6 +58,10 @@ function mockContext({ workspaceID, saved, connection, options, projectDirectory
     // last; multi-account assertions need the whole set).
     integrationUpdates: [],
     methodUpdate: null,
+    // The rpc domain recorder: every register call's definition and handlers.
+    rpcRegistrations: [],
+    // Every events.emit call on every registration, in order.
+    rpcEmits: [],
   }
   const queue = []
   const makeEditor = () => ({
@@ -72,6 +76,10 @@ function mockContext({ workspaceID, saved, connection, options, projectDirectory
   // key would turn every clear into a no-op (the exact fidelity gap the
   // healthy-probe test exists to catch).
   let credentialDeathStore
+  // The usage-snapshot durable copy is STATEFUL in the mock like the
+  // credential-death store: the publish writes it, the cold-start fallback
+  // in the registered snapshot handler reads it back.
+  let usageSnapshotStore
   const ctx = {
     location: {
       workspaceID,
@@ -89,10 +97,25 @@ function mockContext({ workspaceID, saved, connection, options, projectDirectory
             ? { lastCheck: Date.now() }
             : key === "credential-death"
               ? credentialDeathStore
-              : undefined,
+              : key === "usage-snapshot"
+                ? usageSnapshotStore
+                : undefined,
       set: async (key, value) => {
         if (key === "credential-death") credentialDeathStore = value
+        if (key === "usage-snapshot") usageSnapshotStore = value
         calls.storageSet.push({ key, value })
+      },
+    },
+    rpc: {
+      register: async (definition, handlers) => {
+        calls.rpcRegistrations.push({ definition, handlers })
+        return {
+          events: {
+            emit: async (name, data) => {
+              calls.rpcEmits.push({ name, data })
+            },
+          },
+        }
       },
     },
     provider: {
@@ -509,7 +532,10 @@ test("concurrent refreshes are serialized so results cannot overwrite each other
   let inFlight = 0
   let maxInFlight = 0
   const originalSet = ctx.storage.set
+  // Only the refresh probes' CATALOG writes are this test's subject (the
+  // usage-snapshot publish is a different, separately pinned surface).
   ctx.storage.set = async (key, value) => {
+    if (!key.startsWith("catalog:")) return originalSet(key, value)
     inFlight++
     maxInFlight = Math.max(maxInFlight, inFlight)
     try {
@@ -741,8 +767,15 @@ test("each account's catalog is stored under its own key, never cross-written", 
   })
   const teardown = await plugin.setup(ctx)
   try {
-    await poll(() => ctx.calls.storageSet.length >= 2, { timeoutMs: 20_000 })
-    const keys = ctx.calls.storageSet.map((entry) => entry.key).sort()
+    // Only the CATALOG writes are this test's subject (the usage-snapshot
+    // publish is a different, separately pinned surface).
+    await poll(() => ctx.calls.storageSet.filter((entry) => entry.key.startsWith("catalog:")).length >= 2, {
+      timeoutMs: 20_000,
+    })
+    const keys = ctx.calls.storageSet
+      .map((entry) => entry.key)
+      .filter((key) => key.startsWith("catalog:"))
+      .sort()
     assert.deepEqual(keys, ["catalog:mistral-vibe-a", "catalog:mistral-vibe-b"])
     const statuses = ctx.calls.status.map((entry) => entry.integrationID).sort()
     assert.deepEqual(statuses, ["mistral-vibe-a", "mistral-vibe-b"], "each account gets its own connection status")
@@ -1113,13 +1146,262 @@ test("fetchBudgetViaBridge maps the budget event's windows into the stored budge
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
   }
-  // The 5-minute budget cadence interval is untouched: the usage-limit probe
-  // rides refreshBudgets on the existing cadence, no new timer machinery.
+  // The 5-minute budget cadence interval keeps its timer semantics after the
+  // always-on extraction and the publish wiring: the interval still registers
+  // at BUDGET_TTL_MS over the refresh-then-publish path, no new timer
+  // machinery.
   const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8")
   assert.ok(
-    source.includes("setInterval(() => void router.refreshBudgets(), BUDGET_TTL_MS)"),
+    source.includes("setInterval(() => void refreshAndPublish(), BUDGET_TTL_MS)"),
     "the budget cadence interval keeps registering at BUDGET_TTL_MS",
   )
+})
+
+test("a single-account config fetches a budget on the always-on cadence: the runtime store holds it and the plugin-local store holds the percent", async () => {
+  const { usageRecord } = await import("../src/usage.ts")
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // The always-on cadence's setup fetch: without the auto route this
+    // round-trip never ran before the extraction.
+    await poll(() => autoState("mistral-vibe").budget !== undefined, {
+      timeoutMs: 20_000,
+      intervalMs: 25,
+      label: "the setup-time budget fetch",
+    })
+    // The runtime store holds the budget (the same store of truth the router
+    // and the status surfaces read) ...
+    assert.ok(autoState("mistral-vibe").budget, "the runtime store holds the account's budget")
+    // ... AND the plugin-local store holds the percent - the one figure the
+    // runtime store never keeps, captured at fetch time (the A2 gap closed).
+    const record = usageRecord("mistral-vibe")
+    assert.ok(record, "the plugin-local usage store holds the account's figures")
+    assert.equal(record.percentRemaining, 57.5, "the percent is 100 minus the payload's 42.5, recorded at fetch time")
+    assert.equal(
+      record.remaining,
+      autoState("mistral-vibe").budget.remaining,
+      "the same remaining value the runtime store keeps",
+    )
+    assert.equal(record.currency, "USD", "the payload's currency rides into the plugin-local store")
+    assert.ok(record.fetchedAt !== undefined, "the fetch time is recorded")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("under the auto route one refresh runs exactly one budget round-trip per account and the router's fetch rides the wrapper", async () => {
+  const { BUDGET_TTL_MS } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
+  const { usageRecord, resetUsageStore } = await import("../src/usage.ts")
+  const counterFile = join(tmpdir(), `vibe-budget-counter-${process.pid}.json`)
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // The setup-time budget fetch must be complete before the counted refresh.
+    await poll(
+      () => autoState("mistral-vibe-a").budget !== undefined && autoState("mistral-vibe-b").budget !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the setup-time budget fetch" },
+    )
+    // Age both budgets past the TTL so the counted refresh has work to do.
+    const stale = Date.now() - BUDGET_TTL_MS - 60_000
+    recordBudget("mistral-vibe-a", { remaining: 1 }, stale)
+    recordBudget("mistral-vibe-b", { remaining: 2 }, stale)
+    // Wipe the plugin-local figures: their reappearance below proves THIS
+    // refresh's fetches went through the wrapper (the percent-recording seam).
+    resetUsageStore()
+    writeFileSync(counterFile, "0")
+    process.env.FAKE_BRIDGE_BUDGET_COUNTER_FILE = counterFile
+    try {
+      await command(ctx, "opencode-mistral-vibe:refresh").execute({
+        sessionID: "ses_test",
+        prompt: { text: "" },
+        delivery: "steer",
+      })
+      const roundTrips = Number.parseInt(readFileSync(counterFile, "utf8").trim() || "0", 10)
+      assert.equal(
+        roundTrips,
+        2,
+        "exactly one budget round-trip per account (the router owns the fetch; no plugin refresher runs alongside it)",
+      )
+      const a = usageRecord("mistral-vibe-a")
+      assert.ok(a?.percentRemaining !== undefined, "the router's fetch rode the wrapper (the percent is recorded)")
+      assert.equal(a.percentRemaining, 57.5)
+    } finally {
+      delete process.env.FAKE_BRIDGE_BUDGET_COUNTER_FILE
+      rmSync(counterFile, { force: true })
+    }
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the reload path wipes the plugin-local usage store beside the auto state", async () => {
+  const { recordUsage, usageRecord } = await import("../src/usage.ts")
+  const first = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A" }] },
+  })
+  const teardownFirst = await plugin.setup(first)
+  await teardownFirst()
+  // Seed figures the way the fetch wrapper records them, as a previous plugin
+  // instance would have left them behind.
+  recordUsage({ id: "mistral-vibe-a" }, { percentRemaining: 50, remaining: 10, currency: "EUR" })
+  assert.ok(usageRecord("mistral-vibe-a"), "the plugin-local store holds the seeded figures")
+  const second = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A" }] },
+  })
+  const teardownSecond = await plugin.setup(second)
+  try {
+    assert.equal(
+      usageRecord("mistral-vibe-a"),
+      undefined,
+      "a reload starts clean: the usage store is wiped beside the auto state",
+    )
+  } finally {
+    await teardownSecond()
+  }
+})
+
+test("setup registers exactly ONE usage RPC with the definition's id, snapshot method and updated event", async () => {
+  const { USAGE_RPC } = await import("../src/usage.ts")
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    assert.equal(ctx.calls.rpcRegistrations.length, 1, "exactly one ctx.rpc.register call")
+    const { definition, handlers } = ctx.calls.rpcRegistrations[0]
+    assert.equal(definition, USAGE_RPC, "the registered definition is USAGE_RPC itself")
+    assert.equal(USAGE_RPC.id, "opencode.mistral-vibe.usage")
+    assert.deepEqual(Object.keys(definition.methods), ["snapshot"], "the single snapshot method")
+    assert.deepEqual(Object.keys(definition.events), ["updated"], "the single updated event")
+    assert.equal(typeof handlers.snapshot, "function", "the snapshot handler is registered")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the setup fetch publishes: the updated event fires with the configured accounts", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(
+      () =>
+        ctx.calls.rpcEmits.some(
+          (emit) =>
+            emit.name === "updated" &&
+            emit.data?.accounts?.length === 1 &&
+            emit.data.accounts[0]?.id === "mistral-vibe" &&
+            emit.data.accounts[0]?.percentRemaining !== undefined,
+        ),
+      { timeoutMs: 20_000, intervalMs: 25, label: "the updated event after the setup fetch" },
+    )
+    const emit = ctx.calls.rpcEmits.find((entry) => entry.name === "updated")
+    assert.ok(emit, "an updated event was emitted after the setup fetch")
+    assert.deepEqual(
+      emit.data.accounts.map((account) => account.id),
+      ["mistral-vibe"],
+      "the payload's accounts match the configured accounts",
+    )
+    assert.equal(emit.data.auto, false)
+    assert.ok(emit.data.generatedAt > 0, "the payload carries its generation time")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the publish writes the durable usage-snapshot copy and the method serves it at cold start, the fresh build after a fetch", async () => {
+  const { resetUsageStore } = await import("../src/usage.ts")
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // After the setup fetch's publish, the durable copy exists.
+    await poll(() => ctx.calls.storageSet.some((entry) => entry.key === "usage-snapshot"), {
+      timeoutMs: 20_000,
+      intervalMs: 25,
+      label: "the durable usage-snapshot write",
+    })
+    assert.equal(ctx.calls.rpcRegistrations.length, 1)
+    const { handlers } = ctx.calls.rpcRegistrations[0]
+    // Cold start: no fetch completed for THIS instance (the in-memory store
+    // wiped, every account pending) - the handler serves the durable copy
+    // written by the last publish, with the figures that copy carries.
+    resetUsageStore()
+    const served = await handlers.snapshot({})
+    assert.equal(served.accounts.length, 1)
+    assert.equal(served.accounts[0].id, "mistral-vibe")
+    assert.equal(served.accounts[0].percentRemaining, 57.5, "the cold-start fallback serves the durable copy's figures")
+    assert.ok(served.generatedAt > 0, "the durable copy carries its own generation time (its age renders honestly)")
+    // After one fetch the method serves the fresh store-built snapshot.
+    await command(ctx, "opencode-mistral-vibe:refresh").execute({
+      sessionID: "ses_test",
+      prompt: { text: "" },
+      delivery: "steer",
+    })
+    const fresh = await handlers.snapshot({})
+    assert.equal(fresh.accounts[0].percentRemaining, 57.5, "the fresh build serves the live store's figures")
+    assert.notEqual(fresh.generatedAt, served.generatedAt, "the fresh build carries its own generation time")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the refresh command runs the budget refresh for a single-account config too, then publishes", async () => {
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // Let the setup fetch land so the command's own refresh is provable.
+    await poll(() => autoState("mistral-vibe").budget !== undefined, {
+      timeoutMs: 20_000,
+      intervalMs: 25,
+      label: "the setup-time budget fetch",
+    })
+    const fetchedAtBefore = autoState("mistral-vibe").budget.fetchedAt
+    const emitsBefore = ctx.calls.rpcEmits.filter((emit) => emit.name === "updated").length
+    const writesBefore = ctx.calls.storageSet.filter((entry) => entry.key === "usage-snapshot").length
+    await command(ctx, "opencode-mistral-vibe:refresh").execute({
+      sessionID: "ses_test",
+      prompt: { text: "" },
+      delivery: "steer",
+    })
+    assert.ok(
+      autoState("mistral-vibe").budget.fetchedAt > fetchedAtBefore,
+      "the command's budget refresh ran for the single-account config",
+    )
+    assert.ok(
+      ctx.calls.rpcEmits.filter((emit) => emit.name === "updated").length > emitsBefore,
+      "the emit follows the refresh (publishSnapshot ran)",
+    )
+    assert.ok(
+      ctx.calls.storageSet.filter((entry) => entry.key === "usage-snapshot").length > writesBefore,
+      "the durable copy was written again",
+    )
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
 })
 
 test("the 30-minute catalog tick refreshes every account's catalog and teardown clears it", async () => {
@@ -1476,8 +1758,7 @@ const STATUS_FOOTER =
   "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, usage limits, 429 cooldowns - to pick the account that serves each request."
 const MODELS_FOOTER =
   "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
-const SKIP_REASON =
-  "Budget refresh: skipped - no auto route is configured (2+ accounts derive it; budgets are only fetched for its account ranking)."
+const EVERY_ACCOUNT_LINE = "Budget refresh: ran (the same fetch the 5-minute cadence uses for every account)."
 const RAN_LINE = "Budget refresh: ran (the same fetch the 5-minute auto cadence uses)."
 
 const command = (ctx, name) => {
@@ -1728,7 +2009,7 @@ test("the models command steers exactly ONE message with the cost lines and the 
   }
 })
 
-test("the refresh command without an auto provider steers the skip-reason summary once", async () => {
+test("the refresh command without an auto provider steers the every-account refresh summary once", async () => {
   const ctx = mockContext({
     connection: CONNECTION,
     options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
@@ -1750,7 +2031,7 @@ test("the refresh command without an auto provider steers the skip-reason summar
         "opencode-mistral-vibe refresh: the refresh ran on demand; the summary below is the state after it.",
       ),
     )
-    assert.ok(steered.text.includes(SKIP_REASON), "the skip states its reason")
+    assert.ok(steered.text.includes(EVERY_ACCOUNT_LINE), "the no-auto line states the always-on fetch")
     assert.ok(ctx.calls.reloads > reloadsBefore, "the catalog refresh ran (refreshAllCatalogs was invoked)")
     assert.ok(
       steered.text.includes('Account "Mistral Vibe" (mistral-vibe): catalog remote, 5/5 models authenticated'),

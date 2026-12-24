@@ -447,7 +447,7 @@ test("the health sections follow the runtime line in the fixed probe order, ever
 })
 
 // (6) the refresh summary
-test("the refresh summary: the post-refresh state, a failed budget with its real cause, and the no-auto skip with its reason", async () => {
+test("the refresh summary: the post-refresh state, a failed budget with its real cause, and the no-auto ran-line stating the always-on fetch", async () => {
   const refreshed = buildRefreshMessage(await collectRefresh(deps()))
   assert.ok(refreshed.startsWith(HEADER_REFRESH), `the header opens the summary, got:\n${refreshed}`)
   assert.ok(
@@ -462,16 +462,12 @@ test("the refresh summary: the post-refresh state, a failed budget with its real
     ),
   )
   assert.ok(failedBudget.includes("budget: fetch failed (real cause: quota exceeded (status 402))"))
-  const skipped = buildRefreshMessage(
-    await collectRefresh(deps({ auto: () => undefined, autoState: () => autoWith() })),
-  )
+  const noAuto = buildRefreshMessage(await collectRefresh(deps({ auto: () => undefined, autoState: () => autoWith() })))
   assert.ok(
-    skipped.includes(
-      "Budget refresh: skipped - no auto route is configured (2+ accounts derive it; budgets are only fetched for its account ranking).",
-    ),
-    "the skip note states its reason",
+    noAuto.includes("Budget refresh: ran (the same fetch the 5-minute cadence uses for every account)."),
+    "the no-auto line states the always-on fetch",
   )
-  assert.ok(skipped.includes("budget: unknown (no budget was fetched yet)"))
+  assert.ok(noAuto.includes("budget: unknown (no budget was fetched yet)"))
   const noCurrency = buildRefreshMessage(
     await collectRefresh(deps({ autoState: () => autoWith({ budget: { remaining: 7.25, fetchedAt: NOW } }) })),
   )

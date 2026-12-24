@@ -1,0 +1,139 @@
+// The thin TUI wiring (design D2, plan entry E5): three append slot claims
+// (sidebar.content, home.footer.status, prompt.footer.status - never replace)
+// fed by one pull (client.rpc(USAGE_RPC).snapshot({}) at setup) plus one push
+// (rpc.events.on("updated")), over a storage.memory live view seeded with the
+// all-pending snapshot. ALL display wording lives in src/usage.ts as pure
+// functions; this layer only wires and wraps. The clock is read at RENDER time
+// (Date.now() inside the render computation, recomputed on every render, no
+// client timers - handover observation 1, settled per the design's
+// scope-honesty paragraph); the pure functions keep their injectable now
+// parameter and the wiring passes no now argument. The JSX uses map and
+// ternaries only (no solid-js flow components) so the test stub descriptors
+// stay plain walkable trees. A zero-account config claims NOTHING: the honest
+// empty state is silence.
+import type { Context } from "@opencode/plugin/tui/plugin"
+import type { ResolvedTheme } from "@opencode/theme/tui"
+import type { JSX } from "@opentui/solid"
+import { resolveConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
+import {
+  USAGE_RPC,
+  aggregateLine,
+  aggregateRemaining,
+  seedSnapshot,
+  selectedUsage,
+  sidebarAccountLine,
+  statusLine,
+  type UsageAccount,
+  type UsageSelection,
+  type UsageSnapshot,
+} from "./usage.js"
+
+/**
+ * The TUI-side live view: the wire snapshot plus the pull error (a field of the
+ * memory state, not of the wire snapshot). The own fields are mutable because
+ * the store's mutator hands us a writable draft; every field of the wire
+ * snapshot it extends is readonly.
+ */
+type UsageMemoryState = {
+  accounts: readonly UsageAccount[]
+  auto: boolean
+  generatedAt: number
+  pullError?: string
+}
+
+/**
+ * Merge a fresh wire snapshot into the memory-state draft: field assignment
+ * only (the merge carries no logic beyond clearing a stale pull error, so it
+ * stays in this thin layer per design D2's rule).
+ */
+function assignSnapshot(draft: UsageMemoryState, data: UsageSnapshot): void {
+  draft.accounts = data.accounts
+  draft.auto = data.auto
+  draft.generatedAt = data.generatedAt
+  draft.pullError = undefined
+}
+
+/** A pull failure's REAL cause (the error's own message, never a mask). */
+function pullErrorCause(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+/** The line color by state: error and limited lines in the error token, pending in the dim token, figures in the base text token. */
+function lineColor(account: UsageAccount, theme: ResolvedTheme) {
+  if (account.usageLimited !== undefined || account.error !== undefined) return theme.text.feedback.error.base
+  if (account.percentRemaining === undefined) return theme.text.muted
+  return theme.text.base
+}
+
+/** The sidebar block: the pull-error line first, one line per account, then the auto aggregate lines (map and ternaries only). */
+function renderSidebarBlock(snapshot: UsageMemoryState, theme: ResolvedTheme): JSX.Element {
+  const now = Date.now()
+  return (
+    <box>
+      {snapshot.pullError !== undefined ? (
+        <text fg={theme.text.feedback.error.base}>Mistral Vibe usage unavailable: {snapshot.pullError}</text>
+      ) : null}
+      {snapshot.accounts.map((account) => (
+        <text fg={lineColor(account, theme)}>{sidebarAccountLine(account, now)}</text>
+      ))}
+      {snapshot.auto
+        ? aggregateRemaining(snapshot.accounts).map((group) => <text fg={theme.text.base}>{aggregateLine(group)}</text>)
+        : null}
+    </box>
+  )
+}
+
+/** The footer status line: the pure statusLine wrapped in one text element (empty when no selection - the claim stays, draws nothing). */
+function renderStatusLine(
+  selection: UsageSelection | undefined,
+  snapshot: UsageMemoryState,
+  theme: ResolvedTheme,
+): JSX.Element {
+  const now = Date.now()
+  const line = statusLine(selection, snapshot, now)
+  const fg =
+    selection === undefined || selection.kind === "auto" ? theme.text.base : lineColor(selection.account, theme)
+  return <text fg={fg}>{line}</text>
+}
+
+/**
+ * Register the usage surfaces on the TUI context and return the cleanups
+ * (the three claims' unregisters plus the push subscription's off). The
+ * sidebar block shows the PLAN budgets of every configured account, which are
+ * session-independent, so the slot's { sessionID } input is deliberately
+ * unused; the prompt footer's input is accepted and unused the same way.
+ */
+export function registerUsageSurfaces(context: Context): Array<() => void> {
+  const config = resolveConfig(context.options)
+  if (config.accounts.length === 0) return []
+  // The live view, seeded all-pending so the surfaces render honest "budget
+  // pending" lines immediately, before the first pull lands.
+  const [snapshot, setSnapshot] = context.storage.memory<UsageMemoryState>("usage-snapshot", {
+    initial: seedSnapshot({ accounts: config.accounts, auto: config.auto !== undefined }),
+  })
+  const rpc = context.client.rpc(USAGE_RPC)
+  void rpc.snapshot({}).then(
+    (data) => setSnapshot((draft) => assignSnapshot(draft, data)),
+    (error: unknown) =>
+      setSnapshot((draft) => {
+        draft.pullError = pullErrorCause(error)
+      }),
+  )
+  // The selected-account memo: model.current() and the store read both happen
+  // inside the render computations, so the host re-runs them when either moves.
+  const selected = (): UsageSelection | undefined => selectedUsage(context.ui.model.current()?.modelID, snapshot)
+  const unregisters: Array<() => void> = [
+    context.ui.slot({ append: "sidebar.content", render: () => renderSidebarBlock(snapshot, context.theme) }),
+    context.ui.slot({
+      append: "home.footer.status",
+      render: () => renderStatusLine(selected(), snapshot, context.theme),
+    }),
+    context.ui.slot({
+      append: "prompt.footer.status",
+      render: () => renderStatusLine(selected(), snapshot, context.theme),
+    }),
+  ]
+  unregisters.push(rpc.events.on("updated", (payload) => setSnapshot((draft) => assignSnapshot(draft, payload.data))))
+  return unregisters
+}

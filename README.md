@@ -37,6 +37,7 @@ Sign in: `/connect` -> **Mistral Vibe · <Account>** -> **Sign in to Mistral Vib
 
 - Another Vibe plan: `/opencode-mistral-vibe:accounts add Work` - the config entry and the guided sign-in happen for you, and its models appear as `work/<model>` inside the Mistral Vibe provider ([multi-account guide](docs/reference.md#multiple-accounts)).
 - Health at a glance: `/opencode-mistral-vibe:status` shows each account's budget, its `Usage limit:` line (entered by the observed usage-limit error class - never a period name - with the API's sentence and status verbatim plus the hourly probe when limited, `none`, or `unknown` with the state read's real failure) and, when the payload carries them, a `windows:` segment on the Budget line rendering each window name verbatim (`month 14.66% used (resets in 2d 4h), week 61.20% used (resets in 5h 12m)`). Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
+- Usage in the TUI: the session sidebar, while it is shown, carries one line per account (`Personal: 46% left, 6d, 12.34 EUR left`: percent left, the renewal-based days label, and the remaining figure with its currency) and, under the auto route, the aggregated remaining per currency (`auto: 36.02 EUR left across 2 accounts (limited: Work)`); the home and prompt footers carry the account serving the selected model (`Personal: 46% left, 6d`) or the auto route's aggregated remaining. Every state stays honest: `budget pending` until the first fetch lands, `limited` with the API's own sentence and status, and a failed fetch with its real cause.
 
 ### Pinning a version
 
@@ -66,7 +67,11 @@ flowchart LR
   - the OIDC credential, obtained with the login command;
   - the plan-billed calls: each request goes out through Vibe's own completion adapter, so Mistral bills your plan, not a raw API budget.
 
-The only thing that leaves the machine is that one HTTPS call.
+Budget figures ride the same credential and stay always on: every configured account's budget is fetched when the plugin starts and refreshed every 5 minutes, the same fetch the auto route's ranking always used, now run for every account. A single-account setup has live figures too, and the TUI surfaces, `/opencode-mistral-vibe:status` and the auto route all read that one fetch.
+
+Those background reads are the plan's own account figures and model lists, never your prompts.
+
+Apart from those plan reads, the only thing that leaves the machine is that one HTTPS call.
 
 ## Configuration
 
