@@ -13,6 +13,7 @@ import {
   probeVersion as runtimeProbeVersion,
 } from "@aiprimitivesstudio/mistral-vibe-runtime/runtime"
 import { priceTable, resolvePrice, type ApiPrice } from "./prices.js"
+import { usageRecord, type UsageAccountRecord } from "./usage.js"
 import { Catalog, type Catalog as CatalogType } from "@aiprimitivesstudio/mistral-vibe-runtime/protocol"
 import { LOG_POINTERS, type Field } from "./report.js"
 
@@ -50,13 +51,15 @@ export interface CatalogState {
   models: { id: string; authenticated: boolean }[]
 }
 
-/** One account's visibility snapshot: connection, catalog and auto-store state. */
+/** One account's visibility snapshot: connection, catalog, auto-store and usage-record state. */
 export interface StatusAccount {
   name: string
   id: string
   connected: Field<boolean>
   catalog: Field<CatalogState>
   auto: Field<Readonly<AutoAccountState>>
+  /** The plugin-local usage record (its lastError survives successful fetches). */
+  usage: Field<Readonly<UsageAccountRecord> | undefined>
 }
 
 /** The runtime part of the status: the resolved interpreter and the managed runtime. */
@@ -145,6 +148,15 @@ export interface StatusDeps {
   connection?: (accountId: string) => Promise<unknown>
   /** The in-process auto store for one account. Production default: autoState(). */
   autoState?: (accountId: string) => Readonly<AutoAccountState>
+  /**
+   * The plugin-local usage record for one account (its lastError - the last
+   * failure cause that survives successful fetches - renders beside the
+   * runtime store's failure count in the budget line). Production default:
+   * usageRecord from src/usage.ts (the same store the fetch wrapper records
+   * into; a fresh plugin instance's store is empty, so the count renders
+   * alone, never an invented cause).
+   */
+  usage?: (accountId: string) => Readonly<UsageAccountRecord> | undefined
   /** The derived auto route's reader, or undefined when fewer than 2 accounts are configured (config.auto). */
   auto?: () => ResolvedConfig["auto"]
   /** The resolved interpreter, never installing (resolvePython, via the wiring). */
@@ -316,6 +328,7 @@ const resolveDeps = (deps: StatusDeps): Wiring => ({
   catalog: deps.catalog ?? seam?.catalog ?? defaultCatalog,
   connection: deps.connection ?? seam?.connection ?? defaultConnection,
   autoState: deps.autoState ?? seam?.autoState ?? readAutoState,
+  usage: deps.usage ?? seam?.usage ?? usageRecord,
   auto: deps.auto ?? seam?.auto ?? defaultAuto,
   python: deps.python ?? seam?.python ?? defaultPython,
   managed: deps.managed ?? seam?.managed ?? defaultManaged,
@@ -389,6 +402,7 @@ export async function collectStatus(deps: StatusDeps = {}): Promise<StatusData> 
             connected: await captureAsync(async () => (await merged.connection(account.id)) !== undefined),
             catalog: await readCatalogState(merged.catalog, account.id),
             auto: capture(() => merged.autoState(account.id)),
+            usage: capture(() => merged.usage(account.id)),
           })),
         ),
       }
@@ -477,7 +491,25 @@ const renderModelsCount = (catalog: Field<CatalogState>): string =>
     ? `${catalog.value.authenticated}/${catalog.value.total} authenticated`
     : `unknown (real cause: ${catalog.cause})`
 
-const renderBudget = (auto: Field<Readonly<AutoAccountState>>, now: number): string => {
+/**
+ * The LAST failure cause beside the runtime store's failure count: the count
+ * alone is structurally causeless (a successful fetch clears the active
+ * budgetError), so the plugin-local usage record's lastError - which survives
+ * successes - names the real cause. No recorded cause renders nothing
+ * (nothing is invented); a failed read renders its real cause.
+ */
+const renderLastFailure = (usage: Field<Readonly<UsageAccountRecord> | undefined>): string => {
+  if (!usage.ok) return ` (last failure: unknown (real cause: ${usage.cause}))`
+  const last = usage.value?.lastError
+  if (last === undefined) return ""
+  return ` (last failure: ${last.message}${last.status !== undefined ? ` (status ${last.status})` : ""})`
+}
+
+const renderBudget = (
+  auto: Field<Readonly<AutoAccountState>>,
+  usage: Field<Readonly<UsageAccountRecord> | undefined>,
+  now: number,
+): string => {
   if (!auto.ok) return `unknown (real cause: ${auto.cause})`
   const state = auto.value
   if (state.budget) {
@@ -495,7 +527,8 @@ const renderBudget = (auto: Field<Readonly<AutoAccountState>>, now: number): str
       budget.windows !== undefined && budget.windows.length > 0
         ? `; windows: ${budget.windows.map((window) => renderBudgetWindow(window, now)).join(", ")}`
         : ""
-    const failures = state.budgetFailures > 0 ? `; ${state.budgetFailures} failed fetches so far` : ""
+    const failures =
+      state.budgetFailures > 0 ? `; ${state.budgetFailures} failed fetches so far${renderLastFailure(usage)}` : ""
     return `${base}${reset}${windows}${failures}`
   }
   if (state.budgetError) {
@@ -554,7 +587,7 @@ const renderStatusAccount = (account: StatusAccount, now: number): string[] => {
   return [
     `Account "${account.name}" (${account.id}): ${state}`,
     `  Models: ${renderModelsCount(account.catalog)}`,
-    `  Budget: ${renderBudget(account.auto, now)}`,
+    `  Budget: ${renderBudget(account.auto, account.usage, now)}`,
     `  Usage limit: ${renderUsageLimit(account.auto, now)}`,
     `  429 cooldown: ${renderCooldown(account.auto, now)}`,
   ]
