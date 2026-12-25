@@ -9,8 +9,9 @@
 // scope-honesty paragraph); the pure functions keep their injectable now
 // parameter and the wiring passes no now argument. The JSX uses map and
 // ternaries only (no solid-js flow components) so the test stub descriptors
-// stay plain walkable trees. A zero-account config claims NOTHING: the honest
-// empty state is silence.
+// stay plain walkable trees. A zero-account SNAPSHOT claims NOTHING: the honest
+// empty state is silence, decided by the server's snapshot itself (the TUI's
+// options delivery cannot be trusted to carry the configured accounts).
 import type { Context } from "@opencode/plugin/tui/plugin"
 import type { ResolvedTheme } from "@opencode/theme/tui"
 import type { JSX } from "@opentui/solid"
@@ -103,37 +104,70 @@ function renderStatusLine(
  * sidebar block shows the PLAN budgets of every configured account, which are
  * session-independent, so the slot's { sessionID } input is deliberately
  * unused; the prompt footer's input is accepted and unused the same way.
+ *
+ * Account identity comes from the SERVER's snapshot, never from TUI-side
+ * options delivery alone: the TUI client loads plugin options from cli.json,
+ * not the opencode.json the plugin is configured in, so context.options can
+ * arrive EMPTY (the root cause of the live silent black hole - the old
+ * zero-account early return fired before anything could contradict it). The
+ * single pull therefore runs BEFORE any zero-account decision: when options
+ * delivered accounts the claims register immediately (the seeded all-pending
+ * lines render before the pull lands, exactly as before); when options came
+ * through empty the pulled SNAPSHOT decides - accounts present claim the
+ * surfaces seeded from the snapshot itself, a zero-account snapshot stays
+ * silent (the honest empty state, via the snapshot), and a failed pull claims
+ * anyway so the honest pull-error line renders (an options-delivery fault
+ * plus a pull failure must not be silent).
  */
 export function registerUsageSurfaces(context: Context): Array<() => void> {
   const config = resolveConfig(context.options)
-  if (config.accounts.length === 0) return []
-  // The live view, seeded all-pending so the surfaces render honest "budget
-  // pending" lines immediately, before the first pull lands.
+  const unregisters: Array<() => void> = []
+  const rpc = context.client.rpc(USAGE_RPC)
+  // The live view, seeded all-pending from the config accounts when options
+  // delivered them (an empty seed when they did not - the pull fills it from
+  // the snapshot's own accounts and auto flag).
   const [snapshot, setSnapshot] = context.storage.memory<UsageMemoryState>("usage-snapshot", {
     initial: seedSnapshot({ accounts: config.accounts, auto: config.auto !== undefined }),
   })
-  const rpc = context.client.rpc(USAGE_RPC)
-  void rpc.snapshot({}).then(
-    (data) => setSnapshot((draft) => assignSnapshot(draft, data)),
-    (error: unknown) =>
-      setSnapshot((draft) => {
-        draft.pullError = pullErrorCause(error)
+  // The three append claims plus the push subscription, shared by both paths.
+  const claimSurfaces = () => {
+    const selected = (): UsageSelection | undefined => selectedUsage(context.ui.model.current()?.modelID, snapshot)
+    unregisters.push(
+      context.ui.slot({ append: "sidebar.content", render: () => renderSidebarBlock(snapshot, context.theme) }),
+      context.ui.slot({
+        append: "home.footer.status",
+        render: () => renderStatusLine(selected(), snapshot, context.theme),
       }),
+      context.ui.slot({
+        append: "prompt.footer.status",
+        render: () => renderStatusLine(selected(), snapshot, context.theme),
+      }),
+      rpc.events.on("updated", (payload) => setSnapshot((draft) => assignSnapshot(draft, payload.data))),
+    )
+  }
+  const pullFailure = (error: unknown) =>
+    setSnapshot((draft) => {
+      draft.pullError = pullErrorCause(error)
+    })
+  if (config.accounts.length > 0) {
+    claimSurfaces()
+    void rpc.snapshot({}).then((data) => setSnapshot((draft) => assignSnapshot(draft, data)), pullFailure)
+    return unregisters
+  }
+  // Empty options: the pull runs first and the SERVER's snapshot decides.
+  void rpc.snapshot({}).then(
+    (data) => {
+      setSnapshot((draft) => assignSnapshot(draft, data))
+      // The honest zero-account silence, preserved via the snapshot itself: a
+      // snapshot with no accounts claims nothing.
+      if (data.accounts.length > 0) claimSurfaces()
+    },
+    (error: unknown) => {
+      // Never silent: the claims render the honest pull-error line with its
+      // real cause, even with empty options.
+      pullFailure(error)
+      claimSurfaces()
+    },
   )
-  // The selected-account memo: model.current() and the store read both happen
-  // inside the render computations, so the host re-runs them when either moves.
-  const selected = (): UsageSelection | undefined => selectedUsage(context.ui.model.current()?.modelID, snapshot)
-  const unregisters: Array<() => void> = [
-    context.ui.slot({ append: "sidebar.content", render: () => renderSidebarBlock(snapshot, context.theme) }),
-    context.ui.slot({
-      append: "home.footer.status",
-      render: () => renderStatusLine(selected(), snapshot, context.theme),
-    }),
-    context.ui.slot({
-      append: "prompt.footer.status",
-      render: () => renderStatusLine(selected(), snapshot, context.theme),
-    }),
-  ]
-  unregisters.push(rpc.events.on("updated", (payload) => setSnapshot((draft) => assignSnapshot(draft, payload.data))))
   return unregisters
 }

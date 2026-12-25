@@ -252,6 +252,46 @@ test("the plugin-local figure store: a later success supersedes a stale error, a
   assert.equal(usageRecord("mistral-vibe-a"), undefined, "the reload semantics wipe the store")
 })
 
+test("the LAST failure cause survives a successful fetch: lastError records verbatim and outlives the superseding error", () => {
+  resetUsageStore()
+  recordUsageError("mistral-vibe-a", Object.assign(new Error("quota exceeded"), { statusCode: 403 }))
+  // The last failure cause is recorded beside the active error, verbatim.
+  assert.deepEqual(
+    usageRecord("mistral-vibe-a")?.lastError,
+    { message: "quota exceeded", status: 403 },
+    "the LAST failure cause is recorded with its real cause, status only when present",
+  )
+  // ...and SURVIVES the later success that supersedes the active error: the
+  // status count line can name the real cause behind "N failed fetches so
+  // far" instead of deleting it structurally.
+  recordUsage({ id: "mistral-vibe-a" }, { percentRemaining: 40, remaining: 6 })
+  const recovered = usageRecord("mistral-vibe-a")
+  assert.equal(recovered?.error, undefined, "the active error is still superseded by the success")
+  assert.deepEqual(
+    recovered?.lastError,
+    { message: "quota exceeded", status: 403 },
+    "the last failure cause survives the successful fetch (the diagnosability pin)",
+  )
+  assert.equal(recovered?.percentRemaining, 40, "the fresh figures rule the display as before")
+  // A later failure updates the LAST cause too (the last failure, never the first).
+  recordUsageError("mistral-vibe-a", Object.assign(new Error("later failure"), { status: 402 }))
+  assert.deepEqual(
+    usageRecord("mistral-vibe-a")?.lastError,
+    { message: "later failure", status: 402 },
+    "the last failure cause tracks the LATEST failure",
+  )
+  // A plain non-status failure records its message alone.
+  recordUsageError("mistral-vibe-a", "socket hang up")
+  assert.deepEqual(
+    usageRecord("mistral-vibe-a")?.lastError,
+    { message: "socket hang up" },
+    "a non-Error failure records its real cause verbatim, status omitted",
+  )
+  // The reload wipe clears it like everything else.
+  resetUsageStore()
+  assert.equal(usageRecord("mistral-vibe-a"), undefined, "the reload semantics wipe the last cause too")
+})
+
 test("USAGE_RPC pins the port: one snapshot method with the empty input and the snapshot output, one updated event; the schema round-trips and rejects malformed", () => {
   assert.equal(USAGE_RPC.id, "opencode.mistral-vibe.usage")
   assert.deepEqual(Object.keys(USAGE_RPC.methods), ["snapshot"])

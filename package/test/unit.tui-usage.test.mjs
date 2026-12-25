@@ -145,15 +145,27 @@ test("registerUsageSurfaces claims sidebar.content, home.footer.status and promp
   assert.equal(eventHandlers.has("updated"), false, "the push subscription is cleaned up too")
 })
 
-// Test 16, the zero-account pin: an empty accounts config claims NOTHING (the
-// honest empty state is silence - no empty block, no misleading figures).
-test("a zero-account config registers no claims and pulls nothing", () => {
-  const { context, claims, pullCalls, store } = fakeTuiContext({ options: {} })
+// Test 16, the zero-account pin, re-pinned to the snapshot-decided silence: the
+// TUI client loads plugin options from cli.json, not the opencode.json the
+// plugin is configured in, so context.options can arrive EMPTY (the root cause
+// of the live silent black hole). The zero-account decision therefore trusts
+// the SERVER's snapshot: the pull runs first and a snapshot with no accounts
+// claims nothing - the honest empty state, preserved via the snapshot itself.
+test("a zero-account snapshot claims nothing: the pull runs and the snapshot decides the silence", async () => {
+  const { context, claims, pullCalls, store } = fakeTuiContext({
+    options: {},
+    snapshot: Promise.resolve({ accounts: [], auto: false, generatedAt: 0 }),
+  })
   const cleanups = registerUsageSurfaces(context)
+  await flush()
+  assert.equal(
+    pullCalls(),
+    1,
+    "the pull ran: the silence is the snapshot's verdict, never an options-based early return",
+  )
+  assert.equal(claims.length, 0, "no claims without accounts")
   assert.equal(cleanups.length, 0, "no cleanups without claims")
-  assert.equal(claims.length, 0, "no claims")
-  assert.equal(pullCalls(), 0, "no pull without accounts")
-  assert.equal(store(), undefined, "no memory store without accounts")
+  assert.deepEqual(store().accounts, [], "the seeded view stays empty")
 })
 
 // Test 17, the pull pin: setup pulls exactly once, the resolved payload lands
@@ -409,4 +421,57 @@ test("the days figure derives from resetAt against the render-time clock (the pu
     [`work: 73% left, ${expected}, 12.50 EUR left`],
     "the rendered line carries the label the pure function yields for the render-time clock",
   )
+})
+
+// Test 23, the options-delivery fault pin (the live black-hole bug): a TUI
+// context whose options arrived EMPTY (the TUI client loads plugin options
+// from cli.json, not the opencode.json the plugin is configured in) must still
+// claim the surfaces when the SERVER's snapshot carries accounts - the
+// snapshot is the source of truth for account identity, never the TUI-side
+// options delivery.
+test("empty options still claim the surfaces when the server's snapshot carries accounts", async () => {
+  const payload = figuresSnapshot()
+  const { context, claims, pullCalls, store, unregisterCalls, eventHandlers } = fakeTuiContext({
+    options: {},
+    snapshot: Promise.resolve(payload),
+  })
+  const cleanups = registerUsageSurfaces(context)
+  await flush()
+  assert.equal(pullCalls(), 1, "the pull runs before any zero-account decision")
+  assert.equal(claims.length, 3, "the three claims are made from the snapshot's accounts")
+  assert.ok(byAppend(claims, "sidebar.content"), "the sidebar.content claim")
+  assert.ok(byAppend(claims, "home.footer.status"), "the home.footer.status claim")
+  assert.ok(byAppend(claims, "prompt.footer.status"), "the prompt.footer.status claim")
+  assert.equal(store().pullError, undefined, "no pull error on success")
+  assert.deepEqual(store().accounts, payload.accounts, "the seeded view carries the snapshot's accounts")
+  assert.equal(store().auto, payload.auto, "the auto flag rides from the snapshot")
+  assert.equal(store().generatedAt, payload.generatedAt, "the snapshot's generation time rides along")
+  assert.deepEqual(
+    texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
+    ["work: 73% left, 6d, 12.50 EUR left"],
+    "the surfaces render the snapshot's figures",
+  )
+  for (const cleanup of cleanups) cleanup()
+  assert.equal(unregisterCalls.length, 3, "every claim's unregister runs")
+  assert.equal(eventHandlers.has("updated"), false, "the push subscription is cleaned up too")
+})
+
+// Test 24, the never-silent pin under the options-delivery fault: an empty
+// options context PLUS a failed pull must not be silent - the claims are made
+// so the honest pull-error line renders with its real cause (never a mask).
+test("empty options with a failed pull still claim the surfaces and render the pull error's real cause", async () => {
+  const pull = deferred()
+  const { context, claims } = fakeTuiContext({ options: {}, snapshot: pull.promise })
+  registerUsageSurfaces(context)
+  pull.reject(new Error("connect ECONNREFUSED 127.0.0.1:28894"))
+  await flush()
+  assert.equal(claims.length, 3, "the claims are made so the error line renders - never silent")
+  const lines = renderedLines(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
+  assert.equal(
+    lines[0].text,
+    "Mistral Vibe usage unavailable: connect ECONNREFUSED 127.0.0.1:28894",
+    "the pull failure renders its real cause inline, even with empty options",
+  )
+  assert.equal(lines[0].fg, FAKE_THEME.text.feedback.error.base, "the unavailable line uses the error token")
+  assert.equal(lines.length, 1, "no account lines without a seed - the error line alone")
 })
