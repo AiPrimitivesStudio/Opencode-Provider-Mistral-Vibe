@@ -366,7 +366,7 @@ elif scenario == "budget-identity":
         send(
             dict(
                 BUDGET,
-                identity={"email": "anchor@example.invalid", "name": "Anchor Green"},
+                identity={"email": "fixture@example.invalid", "name": "Fixture Name"},
             )
         )
     elif request.get("type") == "probe":

@@ -105,13 +105,13 @@ function renderedLines(node, into = []) {
 const byAppend = (claims, path) => claims.find((claim) => claim.append === path)
 const texts = (node) => renderedLines(node).map((line) => line.text)
 
-const workIdentity = { name: "work", id: "mistral-vibe-work", namespace: "work" }
-const personalIdentity = { name: "personal", id: "mistral-vibe-personal", namespace: "personal" }
+const betaIdentity = { name: "beta", id: "mistral-vibe-beta", namespace: "beta" }
+const alphaIdentity = { name: "alpha", id: "mistral-vibe-alpha", namespace: "alpha" }
 
 const figuresSnapshot = () => ({
   accounts: [
     {
-      ...workIdentity,
+      ...betaIdentity,
       percentRemaining: 73,
       remaining: 12.5,
       currency: "EUR",
@@ -127,7 +127,7 @@ const figuresSnapshot = () => ({
 // append claims (never replace) and returns the cleanups that tear them down.
 test("registerUsageSurfaces claims sidebar.content, home.footer.status and prompt.footer.status, never replaces, and returns the cleanups", () => {
   const { context, claims, unregisterCalls, eventHandlers } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }] },
+    options: { accounts: [{ name: "beta" }] },
     snapshot: Promise.resolve({ accounts: [], auto: false, generatedAt: 0 }),
   })
   const cleanups = registerUsageSurfaces(context)
@@ -174,7 +174,7 @@ test("a zero-account snapshot claims nothing: the pull runs and the snapshot dec
 test("setup pulls the snapshot once and the seeded state renders honest pending lines before the pull resolves", async () => {
   const pull = deferred()
   const { context, claims, pullCalls, store } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }] },
+    options: { accounts: [{ name: "beta" }] },
     snapshot: pull.promise,
   })
   registerUsageSurfaces(context)
@@ -183,7 +183,7 @@ test("setup pulls the snapshot once and the seeded state renders honest pending 
   let lines = renderedLines(sidebar.render({ sessionID: "s1" }))
   assert.deepEqual(
     lines.map((line) => line.text),
-    ["work: budget pending"],
+    ["beta: budget pending"],
     "the seeded initial state renders the all-pending line before the pull resolves",
   )
   assert.equal(lines[0].fg, FAKE_THEME.text.muted, "the pending line uses the dim token")
@@ -194,7 +194,7 @@ test("setup pulls the snapshot once and the seeded state renders honest pending 
   lines = renderedLines(sidebar.render({ sessionID: "s1" }))
   assert.deepEqual(
     lines.map((line) => line.text),
-    ["work: 73.00% left, 6d, €12.50 left"],
+    ["beta: 73.00% left, 6d, €12.50 left"],
     "the re-render shows the pulled figures (two-decimal percent, currency symbol)",
   )
   assert.equal(lines[0].fg, FAKE_THEME.text.base, "the figure line uses the base text token")
@@ -205,8 +205,8 @@ test("setup pulls the snapshot once and the seeded state renders honest pending 
 // figures - the store-to-JSX wiring end to end.
 test("the updated push mutates the store and the re-rendered descriptors show the new figures", async () => {
   const { context, claims, eventHandlers, store } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }] },
-    model: { providerID: "mistral-vibe-work", modelID: "work/mistral-small-latest" },
+    options: { accounts: [{ name: "beta" }] },
+    model: { providerID: "mistral-vibe-beta", modelID: "beta/mistral-small-latest" },
     snapshot: Promise.resolve(figuresSnapshot()),
   })
   registerUsageSurfaces(context)
@@ -217,7 +217,7 @@ test("the updated push mutates the store and the re-rendered descriptors show th
     data: {
       accounts: [
         {
-          ...workIdentity,
+          ...betaIdentity,
           percentRemaining: 42,
           remaining: 5.25,
           currency: "EUR",
@@ -232,12 +232,12 @@ test("the updated push mutates the store and the re-rendered descriptors show th
   assert.equal(store().generatedAt, 1_700_000_000_003, "the push mutated the memory store")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["work: 42.00% left, 2d, €5.25 left"],
+    ["beta: 42.00% left, 2d, €5.25 left"],
     "the re-rendered sidebar shows the pushed figures",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
-    ["work: 42.00% left, 2d"],
+    ["beta: 42.00% left, 2d"],
     "the re-rendered status line shows the pushed figures",
   )
 })
@@ -249,7 +249,7 @@ test("the updated push mutates the store and the re-rendered descriptors show th
 test("the honest states render verbatim: usage-limited, fetch failure, and a pull failure with its real cause", async () => {
   const pull = deferred()
   const { context, claims, eventHandlers } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }, { name: "personal" }] },
+    options: { accounts: [{ name: "beta" }, { name: "alpha" }] },
     snapshot: pull.promise,
   })
   registerUsageSurfaces(context)
@@ -263,7 +263,7 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
   )
   assert.equal(lines[0].fg, FAKE_THEME.text.feedback.error.base, "the unavailable line uses the error token")
   assert.ok(
-    lines.some((line) => line.text === "work: budget pending"),
+    lines.some((line) => line.text === "beta: budget pending"),
     "the account lines still render below the pull error",
   )
   const handler = eventHandlers.get("updated")
@@ -272,14 +272,14 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
     data: {
       accounts: [
         {
-          ...workIdentity,
+          ...betaIdentity,
           usageLimited: {
             message: "You have used up your included weekly usage allowance",
             status: 402,
             observedAt: 1_700_000_000_000,
           },
         },
-        { ...personalIdentity, error: { message: "bridge crashed mid-fetch", status: 500 } },
+        { ...alphaIdentity, error: { message: "bridge crashed mid-fetch", status: 500 } },
       ],
       auto: false,
       generatedAt: 1_700_000_000_004,
@@ -288,13 +288,13 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
   lines = renderedLines(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
   assert.equal(
     lines[0].text,
-    "work: limited - You have used up your included weekly usage allowance (status 402)",
+    "beta: limited - You have used up your included weekly usage allowance (status 402)",
     "the usage-limited line carries the API's verbatim sentence plus status",
   )
   assert.equal(lines[0].fg, FAKE_THEME.text.feedback.error.base, "the limited line uses the error token")
   assert.equal(
     lines[1].text,
-    "personal: budget failed - bridge crashed mid-fetch (status 500)",
+    "alpha: budget failed - bridge crashed mid-fetch (status 500)",
     "the failed fetch carries its real cause plus status",
   )
   assert.equal(lines[1].fg, FAKE_THEME.text.feedback.error.base, "the failed line uses the error token")
@@ -306,7 +306,7 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
   // a non-Error rejection still renders its real cause (String(error)), never a mask
   const nonErrorPull = deferred()
   const plain = fakeTuiContext({
-    options: { accounts: [{ name: "work" }] },
+    options: { accounts: [{ name: "beta" }] },
     snapshot: nonErrorPull.promise,
   })
   registerUsageSurfaces(plain.context)
@@ -325,20 +325,20 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
 test("the status line follows the selected model: the account, the auto aggregate, or honest absence", async () => {
   const figures = figuresSnapshot()
   const { context, claims } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }, { name: "personal" }] },
-    model: { providerID: "mistral-vibe-work", modelID: "work/mistral-small-latest" },
+    options: { accounts: [{ name: "beta" }, { name: "alpha" }] },
+    model: { providerID: "mistral-vibe-beta", modelID: "beta/mistral-small-latest" },
     snapshot: Promise.resolve(figures),
   })
   registerUsageSurfaces(context)
   await flush()
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
-    ["work: 73.00% left, 6d"],
+    ["beta: 73.00% left, 6d"],
     "the selected account's figures, without the secondary remaining figure",
   )
   assert.deepEqual(
     texts(byAppend(claims, "prompt.footer.status").render({ sessionID: "s1", mode: "normal", showDetails: false })),
-    ["work: 73.00% left, 6d"],
+    ["beta: 73.00% left, 6d"],
     "the prompt footer renders the same line",
   )
   // the auto namespace renders the aggregated remaining per currency group
@@ -358,18 +358,18 @@ test("the status line follows the selected model: the account, the auto aggregat
 // per-currency aggregate lines with the named limited accounts.
 test("under auto the sidebar block renders the per-currency aggregate lines with named limited accounts", async () => {
   const { context, claims } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }, { name: "personal" }] },
+    options: { accounts: [{ name: "beta" }, { name: "alpha" }] },
     snapshot: Promise.resolve({
       accounts: [
         {
-          ...workIdentity,
+          ...betaIdentity,
           percentRemaining: 73,
           remaining: 12.5,
           currency: "EUR",
           resetAt: Date.now() + 6.5 * DAY_MS,
         },
         {
-          ...personalIdentity,
+          ...alphaIdentity,
           currency: "EUR",
           usageLimited: {
             message: "You have used up your included weekly usage allowance",
@@ -387,10 +387,10 @@ test("under auto the sidebar block renders the per-currency aggregate lines with
   const lines = texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
   assert.equal(
     lines[lines.length - 1],
-    "auto: €12.50 left, 6d, across 2 accounts (limited: personal)",
+    "auto: €12.50 left, 6d, across 2 accounts (limited: alpha)",
     "the aggregate names its currency, counts its accounts and names the limited one (no percent without allowance figures)",
   )
-  assert.ok(lines.includes("work: 73.00% left, 6d, €12.50 left"), "the per-account lines render too")
+  assert.ok(lines.includes("beta: 73.00% left, 6d, €12.50 left"), "the per-account lines render too")
 })
 
 // Test 22, the days pin: the rendered days figure derives from resetAt against
@@ -406,9 +406,9 @@ test("the days figure derives from resetAt against the render-time clock (the pu
   // label for the CURRENT clock (Date.now() read inside the render).
   const resetAtNow = Date.now() + 6.5 * DAY_MS
   const { context, claims } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }] },
+    options: { accounts: [{ name: "beta" }] },
     snapshot: Promise.resolve({
-      accounts: [{ ...workIdentity, percentRemaining: 73, remaining: 12.5, currency: "EUR", resetAt: resetAtNow }],
+      accounts: [{ ...betaIdentity, percentRemaining: 73, remaining: 12.5, currency: "EUR", resetAt: resetAtNow }],
       auto: false,
       generatedAt: 1_700_000_000_006,
     }),
@@ -419,7 +419,7 @@ test("the days figure derives from resetAt against the render-time clock (the pu
   assert.equal(expected, "6d")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    [`work: 73.00% left, ${expected}, €12.50 left`],
+    [`beta: 73.00% left, ${expected}, €12.50 left`],
     "the rendered line carries the label the pure function yields for the render-time clock",
   )
 })
@@ -430,9 +430,9 @@ test("the days figure derives from resetAt against the render-time clock (the pu
 // keep the ACCOUNT NAME exactly as before - and without an identity email the
 // sidebar falls back to the account name alone, honestly.
 test("the sidebar line composes the account name and the identity email, and the footer keeps the account name; the fallback is honest", async () => {
-  const identity = { email: "anchor@example.invalid", name: "Anchor Green" }
+  const identity = { email: "fixture@example.invalid", name: "Fixture Name" }
   const figures = {
-    ...workIdentity,
+    ...betaIdentity,
     identity,
     percentRemaining: 73,
     remaining: 12.5,
@@ -440,28 +440,28 @@ test("the sidebar line composes the account name and the identity email, and the
     resetAt: Date.now() + 6.5 * DAY_MS,
   }
   const { context, claims } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }] },
-    model: { providerID: "mistral-vibe-work", modelID: "work/mistral-small-latest" },
+    options: { accounts: [{ name: "beta" }] },
+    model: { providerID: "mistral-vibe-beta", modelID: "beta/mistral-small-latest" },
     snapshot: Promise.resolve({ accounts: [figures], auto: false, generatedAt: 1_700_000_000_010 }),
   })
   registerUsageSurfaces(context)
   await flush()
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["work anchor@example.invalid: 73.00% left, 6d, €12.50 left"],
+    ["beta fixture@example.invalid: 73.00% left, 6d, €12.50 left"],
     "the sidebar's per-account line composes the account name and the real account identity (the email rides beside the name)",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
-    ["work: 73.00% left, 6d"],
+    ["beta: 73.00% left, 6d"],
     "the footer status line keeps the ACCOUNT NAME (the identity never renders there)",
   )
   // Without an identity (an API-key account has no ID token) the sidebar
   // falls back to the account name; the footer is unchanged either way.
   const { context: plainContext, claims: plainClaims } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }] },
+    options: { accounts: [{ name: "beta" }] },
     snapshot: Promise.resolve({
-      accounts: [{ ...workIdentity, percentRemaining: 73, remaining: 12.5, currency: "EUR" }],
+      accounts: [{ ...betaIdentity, percentRemaining: 73, remaining: 12.5, currency: "EUR" }],
       auto: false,
       generatedAt: 1_700_000_000_011,
     }),
@@ -470,16 +470,16 @@ test("the sidebar line composes the account name and the identity email, and the
   await flush()
   assert.deepEqual(
     texts(byAppend(plainClaims, "sidebar.content").render({ sessionID: "s1" })),
-    ["work: 73.00% left, €12.50 left"],
+    ["beta: 73.00% left, €12.50 left"],
     "without an identity the sidebar shows the account name (the honest fallback)",
   )
   // A name-only identity never renders the ID token's name: without an email
   // the account name stays the label ALONE (the sidebar never renders the ID
   // token's name claim).
   const { context: namedContext, claims: namedClaims } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }] },
+    options: { accounts: [{ name: "beta" }] },
     snapshot: Promise.resolve({
-      accounts: [{ ...workIdentity, identity: { name: "Anchor Green" }, percentRemaining: 73 }],
+      accounts: [{ ...betaIdentity, identity: { name: "Fixture Name" }, percentRemaining: 73 }],
       auto: false,
       generatedAt: 1_700_000_000_012,
     }),
@@ -488,7 +488,7 @@ test("the sidebar line composes the account name and the identity email, and the
   await flush()
   assert.deepEqual(
     texts(byAppend(namedClaims, "sidebar.content").render({ sessionID: "s1" })),
-    ["work: 73.00% left"],
+    ["beta: 73.00% left"],
     "a name-only identity falls back to the account name (the name never renders as the label)",
   )
 })
@@ -500,7 +500,7 @@ test("under auto the aggregate lines carry the aggregated percent and the closes
   const now = Date.now()
   const accounts = [
     {
-      ...workIdentity,
+      ...betaIdentity,
       percentRemaining: 50,
       remaining: 250,
       initialBudget: 500,
@@ -508,7 +508,7 @@ test("under auto the aggregate lines carry the aggregated percent and the closes
       resetAt: now + 6.5 * DAY_MS,
     },
     {
-      ...personalIdentity,
+      ...alphaIdentity,
       percentRemaining: 25,
       remaining: 90,
       initialBudget: 120,
@@ -517,7 +517,7 @@ test("under auto the aggregate lines carry the aggregated percent and the closes
     },
   ]
   const { context, claims } = fakeTuiContext({
-    options: { accounts: [{ name: "work" }, { name: "personal" }] },
+    options: { accounts: [{ name: "beta" }, { name: "alpha" }] },
     model: { providerID: "mistral-vibe-auto", modelID: "auto/mistral-small-latest" },
     snapshot: Promise.resolve({ accounts, auto: true, generatedAt: 1_700_000_000_013 }),
   })
@@ -525,7 +525,7 @@ test("under auto the aggregate lines carry the aggregated percent and the closes
   await flush()
   const lines = texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
   // The combined used is 250 (of 500) + 30 (of 120) = 280 over the combined
-  // allowance 620 = 45.16% used, and the closest renewal is the personal
+  // allowance 620 = 45.16% used, and the closest renewal is the alpha
   // account's (2d out).
   assert.equal(
     lines[lines.length - 1],
@@ -564,7 +564,7 @@ test("empty options still claim the surfaces when the server's snapshot carries 
   assert.equal(store().generatedAt, payload.generatedAt, "the snapshot's generation time rides along")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["work: 73.00% left, 6d, €12.50 left"],
+    ["beta: 73.00% left, 6d, €12.50 left"],
     "the surfaces render the snapshot's figures (two-decimal percent, currency symbol)",
   )
   for (const cleanup of cleanups) cleanup()
