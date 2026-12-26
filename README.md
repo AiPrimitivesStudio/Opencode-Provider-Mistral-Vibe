@@ -32,10 +32,10 @@ opencode plugin update
 Every account is a named account with its own credential store. Run inside OpenCode:
 
 ```text
-/opencode-mistral-vibe:accounts add Personal
+/opencode-mistral-vibe:accounts add Alpha
 ```
 
-The agent adds the config entry and the guided sign-in launches: a browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform. To sign in to a configured account again: `/opencode-mistral-vibe:accounts login Personal`. Already signed in with the `vibe` CLI on this machine? Add the account with `--copy-login` to copy that existing login into the new account's own store before the sign-in - the original store is only ever read, never modified.
+The agent adds the config entry and the guided sign-in launches: a browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform. To sign in to a configured account again: `/opencode-mistral-vibe:accounts login Alpha`. Already signed in with the `vibe` CLI on this machine? Add the account with `--copy-login` to copy that existing login into the new account's own store before the sign-in - the original store is only ever read, never modified.
 
 ### 3. Pick a model and go
 
@@ -43,9 +43,9 @@ Sign in: `/connect` -> **Mistral Vibe · <Account>** -> **Sign in to Mistral Vib
 
 ### 4. More (optional)
 
-- Another Vibe plan: `/opencode-mistral-vibe:accounts add Work` - the config entry and the guided sign-in happen for you, and its models appear as `work/<model>` inside the Mistral Vibe provider ([multi-account guide](docs/reference.md#multiple-accounts)).
+- Another Vibe plan: `/opencode-mistral-vibe:accounts add Beta` - the config entry and the guided sign-in happen for you, and its models appear as `beta/<model>` inside the Mistral Vibe provider ([multi-account guide](docs/reference.md#multiple-accounts)).
 - Health at a glance: `/opencode-mistral-vibe:status` shows each account's budget, its `Usage limit:` line (entered by the observed usage-limit error class - never a period name - with the API's sentence and status verbatim plus the hourly probe when limited, `none`, or `unknown` with the state read's real failure) and, when the payload carries them, a `windows:` segment on the Budget line rendering each window name verbatim (`month 14.66% used (resets in 2d 4h), week 61.20% used (resets in 5h 12m)`). Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
-- Usage in the TUI: the session sidebar, while it is shown, carries one line per account (`Personal: 46% left, 6d, 12.34 EUR left`: percent left, the renewal-based days label, and the remaining figure with its currency) and, under the auto route, the aggregated remaining per currency (`auto: 36.02 EUR left across 2 accounts (limited: Work)`); the home and prompt footers carry the account serving the selected model (`Personal: 46% left, 6d`) or the auto route's aggregated remaining. Every state stays honest: `budget pending` until the first fetch lands, `limited` with the API's own sentence and status, and a failed fetch with its real cause.
+- Usage in the TUI: the session sidebar, while it is shown, carries one line per account (`Alpha: 46% left, 6d, 12.34 EUR left`: percent left, the renewal-based days label, and the remaining figure with its currency) and, under the auto route, the aggregated remaining per currency (`auto: 36.02 EUR left across 2 accounts (limited: Beta)`); the home and prompt footers carry the account serving the selected model (`Alpha: 46% left, 6d`) or the auto route's aggregated remaining. Every state stays honest: `budget pending` until the first fetch lands, `limited` with the API's own sentence and status, and a failed fetch with its real cause.
 
 ## How it works
 
@@ -85,7 +85,7 @@ All configuration lives in your OpenCode config file (`opencode.json` or `openco
 
 One provider, several Vibe accounts:
 
-- Every account is a named account with its own credential store (`~/.vibe/file_keyring.<slug>.json`) and serves its models as `<slug>/<model>` (for example `work/mistral-medium-3.5`), with its own card in `/connect`, billed to its own plan. Adding an account never changes an existing account's model references.
+- Every account is a named account with its own credential store (`~/.vibe/file_keyring.<slug>.json`) and serves its models as `<slug>/<model>` (for example `beta/mistral-medium-3.5`), with its own card in `/connect`, billed to its own plan. Adding an account never changes an existing account's model references.
 - Onboard, remove, rename or sign in again with `/opencode-mistral-vibe:accounts add|remove|rename|login` - adding launches the guided sign-in.
 - From two accounts on, the `auto/` route appears: every account's authenticated models listed once as `auto/<model>`, the serving account picked per request by remaining budget and rate-limit headroom ([details](docs/reference.md#the-auto-route)).
 - Moving from v1.x? Every account now lives inside the one provider as a namespace: the [migration table](docs/reference.md#migrating-from-v1x) maps every reference form.

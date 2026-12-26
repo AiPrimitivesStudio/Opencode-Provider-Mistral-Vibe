@@ -1096,7 +1096,7 @@ test("fetchBudgetViaBridge maps the budget event's identity and allowance into t
     const record = usageRecord("mistral-vibe-a")
     // The session's display identity rides into the plugin-local record
     // verbatim (email and name, nothing recomputed, nothing dropped).
-    assert.deepEqual(record.identity, { email: "anchor@example.invalid", name: "Anchor Green" })
+    assert.deepEqual(record.identity, { email: "fixture@example.invalid", name: "Fixture Name" })
     // The allowance figure rides alongside: the aggregate percent's denominator.
     assert.equal(record.initialBudget, 10, "initial_budget maps into the record as the allowance figure")
     // The figures keep their own mapping discipline.

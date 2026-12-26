@@ -178,7 +178,7 @@ export function _setStoreProbe(fn: ((path: string) => Promise<boolean>) | undefi
 
 /**
  * The card's REAL oauth flow (never the `external` method, which records a
- * fresh credential row per /connect click - the "Green 2"/"Green 3" stacking
+ * fresh credential row per /connect click - the "Alpha 2"/"Alpha 3" stacking
  * - and cannot sign anyone in). It launches the shipped headless OIDC driver
  * (the same one `/opencode-mistral-vibe:accounts login` runs), relays the
  * driver's AUTH_URL as the flow URL, and settles the authorization's callback
