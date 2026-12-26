@@ -424,11 +424,12 @@ test("the days figure derives from resetAt against the render-time clock (the pu
   )
 })
 
-// Test 23, the identity pin: the SIDEBAR's per-account line shows the real
-// Mistral account identity (the ID token's email) as its label, while the
-// FOOTER status lines keep the ACCOUNT NAME exactly as before - and without
-// an identity the sidebar falls back to the account name honestly.
-test("the sidebar line shows the identity email and the footer keeps the account name; the fallback is honest", async () => {
+// Test 23, the identity pin: the SIDEBAR's per-account line composes the
+// user-added ACCOUNT NAME with the real Mistral account identity (the ID
+// token's email) as its label ("name email"), while the FOOTER status lines
+// keep the ACCOUNT NAME exactly as before - and without an identity email the
+// sidebar falls back to the account name alone, honestly.
+test("the sidebar line composes the account name and the identity email, and the footer keeps the account name; the fallback is honest", async () => {
   const identity = { email: "anchor@example.invalid", name: "Anchor Green" }
   const figures = {
     ...workIdentity,
@@ -447,8 +448,8 @@ test("the sidebar line shows the identity email and the footer keeps the account
   await flush()
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["anchor@example.invalid: 73.00% left, 6d, €12.50 left"],
-    "the sidebar's per-account line labels the real account identity (the email)",
+    ["work anchor@example.invalid: 73.00% left, 6d, €12.50 left"],
+    "the sidebar's per-account line composes the account name and the real account identity (the email rides beside the name)",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
@@ -472,8 +473,9 @@ test("the sidebar line shows the identity email and the footer keeps the account
     ["work: 73.00% left, €12.50 left"],
     "without an identity the sidebar shows the account name (the honest fallback)",
   )
-  // A name-only identity never replaces the email: the account name stays
-  // the label (the sidebar shows the EMAIL ONLY, never the ID token's name).
+  // A name-only identity never renders the ID token's name: without an email
+  // the account name stays the label ALONE (the sidebar never renders the ID
+  // token's name claim).
   const { context: namedContext, claims: namedClaims } = fakeTuiContext({
     options: { accounts: [{ name: "work" }] },
     snapshot: Promise.resolve({

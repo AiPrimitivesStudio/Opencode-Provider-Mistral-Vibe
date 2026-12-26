@@ -448,13 +448,16 @@ export function seedSnapshot(config: {
 const causeSuffix = (status: number | undefined): string => (status !== undefined ? ` (status ${status})` : "")
 
 /**
- * The sidebar line's label: the session's real identity when the ID token
- * carries an email (the EMAIL ONLY - the ID token's name never renders),
- * the account name as the honest fallback when it does not (an API-key
- * account has no ID token). The footer status line keeps the ACCOUNT NAME
- * by design: the identity is the sidebar's line.
+ * The sidebar line's label: the ACCOUNT NAME first, then the session's real
+ * identity email when the ID token carries one ("name email" - the email
+ * rides BESIDE the user-added name, never replacing it; the ID token's name
+ * claim never renders). Without an identity (an API-key account has no ID
+ * token) or without an email claim the account name alone is the honest
+ * fallback. The footer status line keeps the ACCOUNT NAME by design: the
+ * identity is the sidebar's line.
  */
-const sidebarLabel = (account: UsageAccount): string => account.identity?.email ?? account.name
+const sidebarLabel = (account: UsageAccount): string =>
+  account.identity?.email !== undefined ? `${account.name} ${account.identity.email}` : account.name
 
 /**
  * The per-account sidebar line, in preference order, every state honest and
