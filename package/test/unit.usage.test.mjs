@@ -490,9 +490,9 @@ test("seedSnapshot builds the all-pending snapshot the TUI seeds its memory stor
   assert.equal(statusLine(selectedUsage("work/anything", seeded), seeded, NOW), "Work: budget pending")
 })
 
-test("sidebarAccountLine shows the IDENTITY email as the label, renders the percent to two decimals and the currency symbols, and falls back to the account name", () => {
-  // The identity email replaces the account name as the line's label, on
-  // every state (the real Mistral account identity, not the user-added name).
+test("sidebarAccountLine composes the ACCOUNT NAME and the IDENTITY email as the label, renders the percent to two decimals and the currency symbols, and falls back to the account name alone", () => {
+  // The identity email rides BESIDE the account name as the line's label
+  // ("name email"), on every state - the email never replaces the name.
   const identity = { email: "anchor@example.invalid", name: "Anchor Green" }
   // A usage-limited account: the API's verbatim sentence plus its status.
   assert.equal(
@@ -506,7 +506,7 @@ test("sidebarAccountLine shows the IDENTITY email as the label, renders the perc
       },
       NOW,
     ),
-    "anchor@example.invalid: limited - Your subscribe plan is usage limited. (status 402)",
+    "work anchor@example.invalid: limited - Your subscribe plan is usage limited. (status 402)",
   )
   // A failed fetch: the real cause message, plus the HTTP status when present.
   assert.equal(
@@ -514,12 +514,12 @@ test("sidebarAccountLine shows the IDENTITY email as the label, renders the perc
       { name: "work", id: "mistral-vibe-work", namespace: "work", identity, error: { message: "boom", status: 403 } },
       NOW,
     ),
-    "anchor@example.invalid: budget failed - boom (status 403)",
+    "work anchor@example.invalid: budget failed - boom (status 403)",
   )
   // A pending account.
   assert.equal(
     sidebarAccountLine({ name: "work", id: "mistral-vibe-work", namespace: "work", identity }, NOW),
-    "anchor@example.invalid: budget pending",
+    "work anchor@example.invalid: budget pending",
   )
   // A fetched account: the two-decimal percent, the days label, then the
   // secondary remaining figure with its currency symbol.
@@ -529,18 +529,18 @@ test("sidebarAccountLine shows the IDENTITY email as the label, renders the perc
       { name: "work", id: "mistral-vibe-work", namespace: "work", ...figures, resetAt: NOW + 6 * DAY_MS },
       NOW,
     ),
-    "anchor@example.invalid: 73.00% left, 6d, €250.50 left",
+    "work anchor@example.invalid: 73.00% left, 6d, €250.50 left",
   )
   assert.equal(
     sidebarAccountLine(
       { name: "work", id: "mistral-vibe-work", namespace: "work", ...figures, resetAt: NOW + 5 * HOUR_MS },
       NOW,
     ),
-    "anchor@example.invalid: 73.00% left, today, €250.50 left",
+    "work anchor@example.invalid: 73.00% left, today, €250.50 left",
   )
   assert.equal(
     sidebarAccountLine({ name: "work", id: "mistral-vibe-work", namespace: "work", ...figures }, NOW),
-    "anchor@example.invalid: 73.00% left, €250.50 left",
+    "work anchor@example.invalid: 73.00% left, €250.50 left",
     "a payload without reset_at omits the days figure honestly",
   )
   assert.equal(
@@ -555,7 +555,7 @@ test("sidebarAccountLine shows the IDENTITY email as the label, renders the perc
       },
       NOW,
     ),
-    "anchor@example.invalid: 73.00% left, 6d",
+    "work anchor@example.invalid: 73.00% left, 6d",
     "without remaining and currency there is no secondary figure",
   )
   // Without an identity (an API-key account has no ID token) the account name

@@ -17,7 +17,15 @@ On the machine running the OpenCode server:
 opencode plugin add @aiprimitivesstudio/opencode-mistral-vibe@latest
 ```
 
-`@latest` rides the newest release, and opencode's update check (about every 24 hours) takes new versions on its own; a pinned version never moves on its own - it changes only when you edit the install spec (see [Pinning a version](#pinning-a-version)).
+`@latest` rides the newest release, and opencode's update check (about every 24 hours) takes new versions on its own.
+
+### Updating
+
+To update the configured plugin to the latest version:
+
+```sh
+opencode plugin update
+```
 
 ### 2. Add an account and sign in
 
@@ -38,10 +46,6 @@ Sign in: `/connect` -> **Mistral Vibe · <Account>** -> **Sign in to Mistral Vib
 - Another Vibe plan: `/opencode-mistral-vibe:accounts add Work` - the config entry and the guided sign-in happen for you, and its models appear as `work/<model>` inside the Mistral Vibe provider ([multi-account guide](docs/reference.md#multiple-accounts)).
 - Health at a glance: `/opencode-mistral-vibe:status` shows each account's budget, its `Usage limit:` line (entered by the observed usage-limit error class - never a period name - with the API's sentence and status verbatim plus the hourly probe when limited, `none`, or `unknown` with the state read's real failure) and, when the payload carries them, a `windows:` segment on the Budget line rendering each window name verbatim (`month 14.66% used (resets in 2d 4h), week 61.20% used (resets in 5h 12m)`). Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
 - Usage in the TUI: the session sidebar, while it is shown, carries one line per account (`Personal: 46% left, 6d, 12.34 EUR left`: percent left, the renewal-based days label, and the remaining figure with its currency) and, under the auto route, the aggregated remaining per currency (`auto: 36.02 EUR left across 2 accounts (limited: Work)`); the home and prompt footers carry the account serving the selected model (`Personal: 46% left, 6d`) or the auto route's aggregated remaining. Every state stays honest: `budget pending` until the first fetch lands, `limited` with the API's own sentence and status, and a failed fetch with its real cause.
-
-### Pinning a version
-
-Install with an exact version (`@aiprimitivesstudio/opencode-mistral-vibe@5.1.2`) to stay on it: the updater never moves a pinned install - it changes only when you edit the install spec yourself. Ride the newest with `@aiprimitivesstudio/opencode-mistral-vibe@latest` - the update check keeps it current.
 
 ## How it works
 
@@ -90,7 +94,7 @@ Store naming, the onboarding flow and the per-account rules: [docs/reference.md]
 
 ## Update notifications
 
-- A newer plugin version surfaces as a toast at most once every 30 days per client, showing the new version and the upgrade command. On a following install (`@aiprimitivesstudio/opencode-mistral-vibe@latest`) the update check then takes the new version on its own; on a pinned install nothing moves by itself - the toast is the whole mechanism, and you take the update by editing the install spec.
+- A newer plugin version surfaces as a toast at most once every 30 days per client, showing the new version and the upgrade command. On a following install (`@aiprimitivesstudio/opencode-mistral-vibe@latest`) the update check then takes the new version on its own.
 - `updateCheck: false` silences it; `/opencode-mistral-vibe:version` shows the installed and latest versions on demand.
 
 ## When something fails
