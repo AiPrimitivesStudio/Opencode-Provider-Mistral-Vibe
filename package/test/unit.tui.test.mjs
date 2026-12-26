@@ -5,7 +5,11 @@ import { _setLatestFetcher } from "../src/update.ts"
 
 // The TUI part reads the plugin options, runs the gated check through the
 // injectable fetch seam and shows at most one toast per 30-day window. The
-// fake context stands in for the TUI plugin context (toast + durable store).
+// fake context stands in for the TUI plugin context (toast + durable store);
+// it also carries the client + memory areas the usage surfaces now touch in
+// EVERY TUI instance (the pull runs before the zero-account decision, so a
+// zero-account snapshot - not an options-based early return - decides the
+// silence): the rpc answers the honest empty snapshot, so no surface claims.
 
 function fakeContext({ options, state = { lastCheck: 0 }, deaths } = {}) {
   const toasts = []
@@ -13,6 +17,12 @@ function fakeContext({ options, state = { lastCheck: 0 }, deaths } = {}) {
   let current = { ...state }
   const context = {
     options,
+    client: {
+      rpc: () => ({
+        snapshot: async () => ({ accounts: [], auto: false, generatedAt: 0 }),
+        events: { on: () => () => {} },
+      }),
+    },
     storage: {
       store: (key, { initial } = {}) => {
         readKeys.push(key)
@@ -24,6 +34,7 @@ function fakeContext({ options, state = { lastCheck: 0 }, deaths } = {}) {
         if (current.lastCheck === undefined) current = { ...initial }
         return [current, async (mutation) => void mutation(current)]
       },
+      memory: (_key, { initial }) => [{ ...initial }, () => {}],
     },
     ui: { toast: { show: (entry) => toasts.push(entry) } },
   }

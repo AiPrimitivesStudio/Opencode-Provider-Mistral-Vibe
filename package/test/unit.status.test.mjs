@@ -184,6 +184,73 @@ test("budget lines: known with currency and resets-in, known with a failure coun
   }
 })
 
+// (2b) the last-failure diagnosability line: the failure count names its last
+// real cause, carried by the plugin-local usage record's lastError (which
+// survives successful fetches); a count with no recorded cause (a reload wiped
+// the plugin-local store) renders alone, and a failed usage read renders its
+// real cause - never masked, never invented.
+test("the budget line names the LAST failure cause beside the failure count; a missing cause renders the count alone, a failed read its real cause", async () => {
+  const withCause = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({ budget: { remaining: 3, fetchedAt: NOW - 60_000, currency: "EUR" }, budgetFailures: 2 }),
+        usage: (id) => (id === "mistral-vibe" ? { lastError: { message: "quota exceeded", status: 402 } } : undefined),
+      }),
+    ),
+  )
+  assert.ok(
+    withCause.includes(
+      "  Budget: 3 EUR remaining; 2 failed fetches so far (last failure: quota exceeded (status 402))",
+    ),
+    `the count names the last real cause beside it, got:\n${withCause}`,
+  )
+  const plainCause = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({ budget: { remaining: 3, fetchedAt: NOW - 60_000, currency: "EUR" }, budgetFailures: 1 }),
+        usage: () => ({ lastError: { message: "socket hang up" } }),
+      }),
+    ),
+  )
+  assert.ok(
+    plainCause.includes("  Budget: 3 EUR remaining; 1 failed fetches so far (last failure: socket hang up)"),
+    "a cause without a status renders its message alone",
+  )
+  const noCause = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({ budget: { remaining: 3, fetchedAt: NOW - 60_000, currency: "EUR" }, budgetFailures: 1 }),
+        usage: () => undefined,
+      }),
+    ),
+  )
+  assert.ok(
+    noCause.includes("  Budget: 3 EUR remaining; 1 failed fetches so far"),
+    "the count renders alone when no cause was recorded (nothing invented)",
+  )
+  assert.ok(!noCause.includes("last failure"), "no last-failure clause without a recorded cause")
+  const failedRead = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({ budget: { remaining: 3, fetchedAt: NOW - 60_000, currency: "EUR" }, budgetFailures: 1 }),
+        usage: () => {
+          throw new Error("usage store exploded")
+        },
+      }),
+    ),
+  )
+  assert.ok(
+    failedRead.includes(
+      "  Budget: 3 EUR remaining; 1 failed fetches so far (last failure: unknown (real cause: usage store exploded))",
+    ),
+    `a failed usage read renders its real cause inline, got:\n${failedRead}`,
+  )
+})
+
 // (3) cooldown lines
 test("cooldown lines: cooling until T with the rolling count, expired with a count, and no recent 429s", async () => {
   const cooling = buildStatusMessage(

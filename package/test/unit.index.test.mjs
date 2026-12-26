@@ -1272,6 +1272,65 @@ test("under the auto route one refresh runs exactly one budget round-trip per ac
   }
 })
 
+test("a three-account refresh runs each account's budget round-trip under its OWN credential store", async () => {
+  const { BUDGET_TTL_MS } = await import("@aiprimitivesstudio/mistral-vibe-runtime/auto")
+  const keyringEchoFile = join(tmpdir(), `vibe-budget-keyring-${process.pid}.json`)
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }, { name: "C" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // The setup-time budget fetch must be complete before the counted refresh.
+    await poll(
+      () =>
+        autoState("mistral-vibe-a").budget !== undefined &&
+        autoState("mistral-vibe-b").budget !== undefined &&
+        autoState("mistral-vibe-c").budget !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the setup-time budget fetch" },
+    )
+    // Age all three budgets past the TTL so the counted refresh has work to do.
+    const stale = Date.now() - BUDGET_TTL_MS - 60_000
+    recordBudget("mistral-vibe-a", { remaining: 1 }, stale)
+    recordBudget("mistral-vibe-b", { remaining: 2 }, stale)
+    recordBudget("mistral-vibe-c", { remaining: 3 }, stale)
+    // The fake bridge echoes the VIBE_FILE_KEYRING_PATH it ran under for every
+    // budget round-trip (the env-echo pattern), so this refresh's three
+    // round-trips must each carry their account's OWN credential store - the
+    // identical-figures question's credential pin: three distinct values
+    // mapped to the right accounts, never one store shared across accounts.
+    writeFileSync(keyringEchoFile, "")
+    process.env.FAKE_BRIDGE_BUDGET_KEYRING_FILE = keyringEchoFile
+    try {
+      await command(ctx, "opencode-mistral-vibe:refresh").execute({
+        sessionID: "ses_test",
+        prompt: { text: "" },
+        delivery: "steer",
+      })
+      const echoed = readFileSync(keyringEchoFile, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .sort()
+      assert.equal(echoed.length, 3, "exactly three budget round-trips, one per account")
+      const expected = resolveConfig(ctx.options)
+        .accounts.map((account) => account.credentials)
+        .sort()
+      assert.deepEqual(
+        echoed,
+        expected,
+        "each round-trip ran under its OWN account credential store (VIBE_FILE_KEYRING_PATH)",
+      )
+      assert.equal(new Set(echoed).size, 3, "three distinct stores: no account read another account's credentials")
+    } finally {
+      delete process.env.FAKE_BRIDGE_BUDGET_KEYRING_FILE
+      rmSync(keyringEchoFile, { force: true })
+    }
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
 test("the reload path wipes the plugin-local usage store beside the auto state", async () => {
   const { recordUsage, usageRecord } = await import("../src/usage.ts")
   const first = mockContext({

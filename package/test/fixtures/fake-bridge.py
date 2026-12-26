@@ -194,6 +194,37 @@ def next_catalog_probe():
 budget_round_trips = 0
 
 
+def _locked_append(echo_file, line):
+    """Append one line under the same O_EXCL lock as the counters.
+
+    The refresh runs the accounts' bridge workers concurrently, so the echo
+    append is locked exactly like the probe/budget counters' read-modify-write.
+    """
+    lock_file = echo_file + ".lock"
+    locked = _acquire_probe_lock(lock_file)
+    try:
+        # newline="\n" keeps the echoed lines clean on Windows too (no CRLF
+        # translation), so the test splits plain "\n" lines.
+        with open(echo_file, "a", newline="\n") as handle:
+            handle.write(line + "\n")
+    finally:
+        if locked:
+            _release_probe_lock(lock_file)
+
+
+def echo_budget_keyring():
+    """Echo the VIBE_FILE_KEYRING_PATH this worker ran under, per round-trip.
+
+    File-backed (FAKE_BRIDGE_BUDGET_KEYRING_FILE) when the test provides an
+    echo file: the credential pin (each account's budget round-trip must run
+    under that account's OWN credential store), observed from inside the
+    bridge process where the injection actually lands.
+    """
+    echo_file = os.environ.get("FAKE_BRIDGE_BUDGET_KEYRING_FILE")
+    if echo_file:
+        _locked_append(echo_file, os.environ.get("VIBE_FILE_KEYRING_PATH", "<unset>"))
+
+
 def next_budget_round_trip():
     """Round-trip index of a budget request (0 = the first one).
 
@@ -233,9 +264,11 @@ if request.get("pidFile"):
 scenario = request.get("scenario")
 
 # Count every budget round-trip (any scenario) so tests can pin the cadence's
-# fetch discipline: exactly one per account per refresh.
+# fetch discipline: exactly one per account per refresh. The keyring echo rides
+# the same hook: per round-trip, the credential store the worker ran under.
 if request.get("type") == "budget":
     next_budget_round_trip()
+    echo_budget_keyring()
 
 if scenario == "invalid-json":
     sys.stdout.write("this is not json\n")

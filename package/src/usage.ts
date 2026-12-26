@@ -56,22 +56,35 @@ export interface UsageFigures {
 
 /**
  * One account's plugin-local usage record: the figures of its last successful
- * fetch plus the real cause when the latest fetch failed. A later success
- * supersedes a stale error (mirroring recordBudget's discipline); an error
- * keeps the last good figures, and the renderers prefer the error over them.
+ * fetch, the real cause when the latest fetch failed, and the LAST failure
+ * cause (lastError) which SURVIVES successful fetches - the failure count a
+ * status line renders is structurally causeless otherwise (a success clears
+ * the active error, so the count's cause would be deleted with it). A later
+ * success supersedes a stale error (mirroring recordBudget's discipline); an
+ * error keeps the last good figures, and the renderers prefer the error over
+ * them.
  */
 export interface UsageAccountRecord extends UsageFigures {
   readonly error?: { readonly message: string; readonly status?: number }
+  readonly lastError?: { readonly message: string; readonly status?: number }
 }
 
 const usageStore = new Map<string, UsageAccountRecord>()
 
 /**
  * Record a successful budget fetch's figures; the fresh figures replace the
- * record wholesale and supersede any stale error (the freshest data rules).
+ * record's figures wholesale and supersede any stale error (the freshest data
+ * rules). The LAST failure cause (lastError) is the one field that survives:
+ * it is diagnosability, not display state - the status surfaces render it
+ * beside the runtime store's failure count, which a success would otherwise
+ * leave structurally causeless.
  */
 export function recordUsage(account: { id: string }, figures: UsageFigures): void {
-  usageStore.set(account.id, figures)
+  const previous = usageStore.get(account.id)
+  usageStore.set(
+    account.id,
+    previous?.lastError !== undefined ? { ...figures, lastError: previous.lastError } : figures,
+  )
 }
 
 const statusOf = (error: unknown): number | undefined => {
@@ -84,13 +97,15 @@ const statusOf = (error: unknown): number | undefined => {
 /**
  * Record a failed budget fetch with its REAL cause (message plus HTTP status
  * when present, never masked); the last good figures stay so the renderers
- * can prefer the newer error over stale figures.
+ * can prefer the newer error over stale figures. The cause also lands in
+ * lastError: the LAST failure cause that survives later successes.
  */
 export function recordUsageError(accountId: string, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error)
   const status = statusOf(error)
   const previous = usageStore.get(accountId) ?? {}
-  usageStore.set(accountId, { ...previous, error: { message, ...(status !== undefined && { status }) } })
+  const cause = { message, ...(status !== undefined && { status }) }
+  usageStore.set(accountId, { ...previous, error: cause, lastError: cause })
 }
 
 /** Read one account's recorded figures (undefined when nothing was recorded). */
