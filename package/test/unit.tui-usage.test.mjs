@@ -182,8 +182,8 @@ test("setup pulls the snapshot once and the seeded state renders honest pending 
   lines = renderedLines(sidebar.render({ sessionID: "s1" }))
   assert.deepEqual(
     lines.map((line) => line.text),
-    ["work: 73% left, 6d, 12.50 EUR left"],
-    "the re-render shows the pulled figures",
+    ["work: 73.00% left, 6d, €12.50 left"],
+    "the re-render shows the pulled figures (two-decimal percent, currency symbol)",
   )
   assert.equal(lines[0].fg, FAKE_THEME.text.base, "the figure line uses the base text token")
 })
@@ -220,12 +220,12 @@ test("the updated push mutates the store and the re-rendered descriptors show th
   assert.equal(store().generatedAt, 1_700_000_000_003, "the push mutated the memory store")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["work: 42% left, 2d, 5.25 EUR left"],
+    ["work: 42.00% left, 2d, €5.25 left"],
     "the re-rendered sidebar shows the pushed figures",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
-    ["work: 42% left, 2d"],
+    ["work: 42.00% left, 2d"],
     "the re-rendered status line shows the pushed figures",
   )
 })
@@ -321,19 +321,20 @@ test("the status line follows the selected model: the account, the auto aggregat
   await flush()
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
-    ["work: 73% left, 6d"],
+    ["work: 73.00% left, 6d"],
     "the selected account's figures, without the secondary remaining figure",
   )
   assert.deepEqual(
     texts(byAppend(claims, "prompt.footer.status").render({ sessionID: "s1", mode: "normal", showDetails: false })),
-    ["work: 73% left, 6d"],
+    ["work: 73.00% left, 6d"],
     "the prompt footer renders the same line",
   )
   // the auto namespace renders the aggregated remaining per currency group
+  // (no allowance figures in this snapshot, so no aggregated percent)
   context.ui.model.current = () => ({ providerID: "mistral-vibe-auto", modelID: "auto/mistral-small-latest" })
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
-    ["auto: 12.50 EUR left"],
+    ["auto: €12.50 left, 6d"],
     "the auto selection renders the aggregate, not the bound account",
   )
   // no model picked: honest absence (the claim stays registered but draws nothing)
@@ -374,10 +375,10 @@ test("under auto the sidebar block renders the per-currency aggregate lines with
   const lines = texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
   assert.equal(
     lines[lines.length - 1],
-    "auto: 12.50 EUR left across 2 accounts (limited: personal)",
-    "the aggregate names its currency, counts its accounts and names the limited one",
+    "auto: €12.50 left, 6d, across 2 accounts (limited: personal)",
+    "the aggregate names its currency, counts its accounts and names the limited one (no percent without allowance figures)",
   )
-  assert.ok(lines.includes("work: 73% left, 6d, 12.50 EUR left"), "the per-account lines render too")
+  assert.ok(lines.includes("work: 73.00% left, 6d, €12.50 left"), "the per-account lines render too")
 })
 
 // Test 22, the days pin: the rendered days figure derives from resetAt against
@@ -406,7 +407,120 @@ test("the days figure derives from resetAt against the render-time clock (the pu
   assert.equal(expected, "6d")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    [`work: 73% left, ${expected}, 12.50 EUR left`],
+    [`work: 73.00% left, ${expected}, €12.50 left`],
     "the rendered line carries the label the pure function yields for the render-time clock",
+  )
+})
+
+// Test 23, the identity pin: the SIDEBAR's per-account line shows the real
+// Mistral account identity (the ID token's email) as its label, while the
+// FOOTER status lines keep the ACCOUNT NAME exactly as before - and without
+// an identity the sidebar falls back to the account name honestly.
+test("the sidebar line shows the identity email and the footer keeps the account name; the fallback is honest", async () => {
+  const identity = { email: "anchor@example.invalid", name: "Anchor Green" }
+  const figures = {
+    ...workIdentity,
+    identity,
+    percentRemaining: 73,
+    remaining: 12.5,
+    currency: "EUR",
+    resetAt: Date.now() + 6.5 * DAY_MS,
+  }
+  const { context, claims } = fakeTuiContext({
+    options: { accounts: [{ name: "work" }] },
+    model: { providerID: "mistral-vibe-work", modelID: "work/mistral-small-latest" },
+    snapshot: Promise.resolve({ accounts: [figures], auto: false, generatedAt: 1_700_000_000_010 }),
+  })
+  registerUsageSurfaces(context)
+  await flush()
+  assert.deepEqual(
+    texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
+    ["anchor@example.invalid: 73.00% left, 6d, €12.50 left"],
+    "the sidebar's per-account line labels the real account identity (the email)",
+  )
+  assert.deepEqual(
+    texts(byAppend(claims, "home.footer.status").render({})),
+    ["work: 73.00% left, 6d"],
+    "the footer status line keeps the ACCOUNT NAME (the identity never renders there)",
+  )
+  // Without an identity (an API-key account has no ID token) the sidebar
+  // falls back to the account name; the footer is unchanged either way.
+  const { context: plainContext, claims: plainClaims } = fakeTuiContext({
+    options: { accounts: [{ name: "work" }] },
+    snapshot: Promise.resolve({
+      accounts: [{ ...workIdentity, percentRemaining: 73, remaining: 12.5, currency: "EUR" }],
+      auto: false,
+      generatedAt: 1_700_000_000_011,
+    }),
+  })
+  registerUsageSurfaces(plainContext)
+  await flush()
+  assert.deepEqual(
+    texts(byAppend(plainClaims, "sidebar.content").render({ sessionID: "s1" })),
+    ["work: 73.00% left, €12.50 left"],
+    "without an identity the sidebar shows the account name (the honest fallback)",
+  )
+  // A name-only identity never replaces the email: the account name stays
+  // the label (the sidebar shows the EMAIL ONLY, never the ID token's name).
+  const { context: namedContext, claims: namedClaims } = fakeTuiContext({
+    options: { accounts: [{ name: "work" }] },
+    snapshot: Promise.resolve({
+      accounts: [{ ...workIdentity, identity: { name: "Anchor Green" }, percentRemaining: 73 }],
+      auto: false,
+      generatedAt: 1_700_000_000_012,
+    }),
+  })
+  registerUsageSurfaces(namedContext)
+  await flush()
+  assert.deepEqual(
+    texts(byAppend(namedClaims, "sidebar.content").render({ sessionID: "s1" })),
+    ["work: 73.00% left"],
+    "a name-only identity falls back to the account name (the name never renders as the label)",
+  )
+})
+
+// Test 24, the aggregate pin: under auto the sidebar aggregate line and the
+// footer's auto line both carry the aggregated percent (the combined used
+// over the combined allowance) and the closest renewal's days figure.
+test("under auto the aggregate lines carry the aggregated percent and the closest renewal's days through the wiring", async () => {
+  const now = Date.now()
+  const accounts = [
+    {
+      ...workIdentity,
+      percentRemaining: 50,
+      remaining: 250,
+      initialBudget: 500,
+      currency: "EUR",
+      resetAt: now + 6.5 * DAY_MS,
+    },
+    {
+      ...personalIdentity,
+      percentRemaining: 25,
+      remaining: 90,
+      initialBudget: 120,
+      currency: "EUR",
+      resetAt: now + 2.5 * DAY_MS,
+    },
+  ]
+  const { context, claims } = fakeTuiContext({
+    options: { accounts: [{ name: "work" }, { name: "personal" }] },
+    model: { providerID: "mistral-vibe-auto", modelID: "auto/mistral-small-latest" },
+    snapshot: Promise.resolve({ accounts, auto: true, generatedAt: 1_700_000_000_013 }),
+  })
+  registerUsageSurfaces(context)
+  await flush()
+  const lines = texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
+  // The combined used is 250 (of 500) + 30 (of 120) = 280 over the combined
+  // allowance 620 = 45.16% used, and the closest renewal is the personal
+  // account's (2d out).
+  assert.equal(
+    lines[lines.length - 1],
+    "auto: €340.00 left, 45.16% used, 2d, across 2 accounts",
+    "the sidebar aggregate carries the symbol-prefixed sum, the aggregated percent and the closest days",
+  )
+  assert.deepEqual(
+    texts(byAppend(claims, "home.footer.status").render({})),
+    ["auto: €340.00 left, 45.16% used, 2d"],
+    "the footer's auto line carries the same aggregate figures in its leaner shape",
   )
 })

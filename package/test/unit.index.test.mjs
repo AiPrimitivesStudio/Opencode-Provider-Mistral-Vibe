@@ -1078,6 +1078,36 @@ test("the auto/ namespace serves each request through the budget-winning account
   }
 })
 
+test("fetchBudgetViaBridge maps the budget event's identity and allowance into the plugin-local usage record verbatim", async () => {
+  process.env.FAKE_BRIDGE_SCENARIO = "budget-identity"
+  const { usageRecord, resetUsageStore } = await import("../src/usage.ts")
+  resetUsageStore()
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(
+      () =>
+        usageRecord("mistral-vibe-a")?.identity !== undefined && usageRecord("mistral-vibe-b")?.identity !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the identity-bearing budget fetch" },
+    )
+    const record = usageRecord("mistral-vibe-a")
+    // The session's display identity rides into the plugin-local record
+    // verbatim (email and name, nothing recomputed, nothing dropped).
+    assert.deepEqual(record.identity, { email: "anchor@example.invalid", name: "Anchor Green" })
+    // The allowance figure rides alongside: the aggregate percent's denominator.
+    assert.equal(record.initialBudget, 10, "initial_budget maps into the record as the allowance figure")
+    // The figures keep their own mapping discipline.
+    assert.equal(record.percentRemaining, 57.5, "the percent is 100 minus the payload's usage_percentage")
+    assert.equal(record.remaining, 5.75, "the remaining computation stays the top-level one")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
 test("a budget fetch answered without a budget event records the real cause", async () => {
   process.env.FAKE_BRIDGE_SCENARIO = "stream"
   const ctx = mockContext({

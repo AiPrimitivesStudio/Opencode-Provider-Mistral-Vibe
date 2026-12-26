@@ -581,7 +581,13 @@ export default Plugin.define({
     // carried, and the wrapper below records them plugin-side.
     const fetchBudgetViaBridge = async (
       account: Account,
-    ): Promise<{ budget: BudgetFetch; usagePercentage: number; currency?: string }> => {
+    ): Promise<{
+      budget: BudgetFetch
+      usagePercentage: number
+      currency?: string
+      initialBudget: number
+      identity?: { email?: string; name?: string }
+    }> => {
       let budget: Extract<Event, { type: "budget" }> | undefined
       await run(
         { type: "budget" },
@@ -610,6 +616,13 @@ export default Plugin.define({
         },
         usagePercentage: budget.usage_percentage,
         ...(budget.currency !== undefined && { currency: budget.currency }),
+        // The plan's allowance: the aggregate percent's denominator, mapped
+        // verbatim from the payload's own initial_budget.
+        initialBudget: budget.initial_budget,
+        // The session's display identity (email/name from the ID token's
+        // claims): display data only, mapped verbatim, absent for API-key
+        // credentials.
+        ...(budget.identity !== undefined && { identity: budget.identity }),
       }
     }
     // The fetchUsage wrapper: every budget fetch - the router's and the
@@ -627,6 +640,8 @@ export default Plugin.define({
           percentRemaining: percentRemaining(fetched.usagePercentage),
           remaining: fetched.budget.remaining,
           ...(fetched.currency !== undefined && { currency: fetched.currency }),
+          initialBudget: fetched.initialBudget,
+          ...(fetched.identity !== undefined && { identity: fetched.identity }),
           ...(fetched.budget.resetAt !== undefined && { resetAt: fetched.budget.resetAt }),
           fetchedAt: Date.now(),
           ...(fetched.budget.windows !== undefined && { windows: fetched.budget.windows }),

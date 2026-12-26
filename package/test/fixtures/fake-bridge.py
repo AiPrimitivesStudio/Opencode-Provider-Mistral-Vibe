@@ -324,6 +324,22 @@ elif scenario == "budget-windows":
         send(CATALOG)
     else:
         send(RESULT)
+elif scenario == "budget-identity":
+    # The identity-bearing budget answer: the same figures as the default
+    # budget plus the session's display identity (a FABRICATED fixture
+    # identity, never a real session's) so the fetch mapping tests can pin
+    # the identity and the allowance riding into the plugin-local record.
+    if request.get("type") == "budget":
+        send(
+            dict(
+                BUDGET,
+                identity={"email": "anchor@example.invalid", "name": "Anchor Green"},
+            )
+        )
+    elif request.get("type") == "probe":
+        send(CATALOG)
+    else:
+        send(RESULT)
 elif scenario == "env-echo":
     send(dict(RESULT, parts=[{"type": "text", "text": os.environ.get("VIBE_FILE_KEYRING_PATH", "<unset>")}]))
 elif scenario == "catalog-appears":

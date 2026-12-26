@@ -78,7 +78,9 @@ function renderSidebarBlock(snapshot: UsageMemoryState, theme: ResolvedTheme): J
         <text fg={lineColor(account, theme)}>{sidebarAccountLine(account, now)}</text>
       ))}
       {snapshot.auto
-        ? aggregateRemaining(snapshot.accounts).map((group) => <text fg={theme.text.base}>{aggregateLine(group)}</text>)
+        ? aggregateRemaining(snapshot.accounts).map((group) => (
+            <text fg={theme.text.base}>{aggregateLine(group, now)}</text>
+          ))
         : null}
     </box>
   )
