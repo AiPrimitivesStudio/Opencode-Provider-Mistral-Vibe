@@ -41,6 +41,14 @@ export interface UsageFigures {
   readonly percentRemaining?: number
   readonly remaining?: number
   readonly currency?: string
+  /** The plan's allowance (the payload's initial_budget): the aggregate percent's denominator. */
+  readonly initialBudget?: number
+  /**
+   * The signed-in session's display identity (email/name, decoded by the
+   * bridge from the ID token's claims): display data only. Absent for API-key
+   * credentials (no ID token).
+   */
+  readonly identity?: { readonly email?: string; readonly name?: string }
   readonly resetAt?: number
   readonly fetchedAt?: number
   readonly windows?: readonly UsageWindow[]
@@ -129,6 +137,8 @@ export type UsageAccount = {
   readonly percentRemaining?: number
   readonly remaining?: number
   readonly currency?: string
+  readonly initialBudget?: number
+  readonly identity?: { readonly email?: string; readonly name?: string }
   readonly resetAt?: number
   readonly daysLeft?: number
   readonly fetchedAt?: number
@@ -166,6 +176,13 @@ const UsageAccountSchema = z.object({
   percentRemaining: z.number().optional(),
   remaining: z.number().optional(),
   currency: z.string().optional(),
+  initialBudget: z.number().optional(),
+  identity: z
+    .object({
+      email: z.string().optional(),
+      name: z.string().optional(),
+    })
+    .optional(),
   resetAt: z.number().optional(),
   daysLeft: z.number().optional(),
   fetchedAt: z.number().optional(),
@@ -213,6 +230,36 @@ export function percentRemaining(usagePercentage: number): number {
 }
 
 /**
+ * The percent figure rendered to exactly two decimal places: 46.24 stays
+ * "46.24", an integer gains its decimals ("73.00"). Every surfaced percent
+ * goes through here, so the precision is one decision, not per-line drift.
+ */
+export function percentLabel(percent: number): string {
+  return percent.toFixed(2)
+}
+
+/**
+ * The common currency symbols. An unknown currency is NOT mapped: the caller
+ * renders the ISO code itself (the honest fallback, never a wrong symbol).
+ */
+const CURRENCY_SYMBOLS: Readonly<Record<string, string>> = { USD: "$", EUR: "€", GBP: "£" }
+
+/** The currency's symbol when it is a common one; the ISO code itself otherwise (the honest fallback). */
+export function currencySymbol(code: string): string {
+  return CURRENCY_SYMBOLS[code] ?? code
+}
+
+/**
+ * The money figure with its currency: the symbol prefixes a common currency
+ * ("€250.50"), an unknown code trails the amount exactly as before
+ * ("250.50 CHF") - never a wrong symbol, never a dropped figure.
+ */
+export function moneyLabel(amount: number, code: string): string {
+  const symbol = CURRENCY_SYMBOLS[code]
+  return symbol !== undefined ? `${symbol}${amount.toFixed(2)}` : `${amount.toFixed(2)} ${code}`
+}
+
+/**
  * The renewal-based days figure floor((resetAt - now) / 86400000); undefined
  * in, undefined out (no reset_at, no days figure, honest omission). Both
  * reset_at wire forms parse: a string through Date.parse, a number as-is.
@@ -243,31 +290,76 @@ export interface UsageAggregateGroup {
   readonly sum: number
   readonly limited: readonly string[]
   readonly count: number
+  /**
+   * The aggregated percent usage: the combined used over the combined
+   * allowance across the group's accounts with both figures (the
+   * usage-limited contribute nothing). Undefined when no account carries an
+   * allowance figure or the combined allowance is zero: the honest omission,
+   * never a guessed figure.
+   */
+  readonly percentUsed?: number
+  /** The group's closest renewal instant (the minimum resetAt among its accounts with one, the limited included: a renewal is a renewal). */
+  readonly closestResetAt?: number
 }
 
 /**
  * The aggregated remaining grouped PER CURRENCY (never a silent cross-currency
  * sum): a usage-limited account contributes zero and is NAMED in its group's
  * limited list; a pending account (no figures) contributes zero and is not
- * named. Groups appear in first-seen (config) order.
+ * named. Groups appear in first-seen (config) order. The group also carries
+ * the aggregated percent usage (combined used over combined allowance) and
+ * the closest renewal instant, both derived only from accounts that report
+ * the figures.
  */
 export function aggregateRemaining(accounts: readonly UsageAccount[]): ReadonlyArray<UsageAggregateGroup> {
-  const groups: { currency: string; sum: number; limited: string[]; count: number }[] = []
+  const groups: {
+    currency: string
+    sum: number
+    limited: string[]
+    count: number
+    used: number
+    allowance: number
+    allowanceKnown: boolean
+    closestResetAt: number | undefined
+  }[] = []
   for (const account of accounts) {
     if (account.currency === undefined) continue
     let group = groups.find((entry) => entry.currency === account.currency)
     if (group === undefined) {
-      group = { currency: account.currency, sum: 0, limited: [], count: 0 }
+      group = {
+        currency: account.currency,
+        sum: 0,
+        limited: [],
+        count: 0,
+        used: 0,
+        allowance: 0,
+        allowanceKnown: false,
+        closestResetAt: undefined,
+      }
       groups.push(group)
     }
     group.count += 1
+    if (account.resetAt !== undefined && (group.closestResetAt === undefined || account.resetAt < group.closestResetAt))
+      group.closestResetAt = account.resetAt
     if (account.usageLimited !== undefined) {
       group.limited.push(account.name)
       continue
     }
     if (account.remaining !== undefined) group.sum += account.remaining
+    if (account.remaining !== undefined && account.initialBudget !== undefined) {
+      group.allowanceKnown = true
+      group.allowance += account.initialBudget
+      group.used += account.initialBudget - account.remaining
+    }
   }
-  return groups
+  return groups.map((group) => ({
+    currency: group.currency,
+    sum: group.sum,
+    limited: group.limited,
+    count: group.count,
+    ...(group.allowanceKnown && group.allowance > 0 && { percentUsed: (group.used / group.allowance) * 100 }),
+    ...(group.closestResetAt !== undefined && { closestResetAt: group.closestResetAt }),
+  }))
 }
 
 /** The status bar's selection: one configured account, or the auto aggregate. */
@@ -314,6 +406,8 @@ export function buildUsageSnapshot(input: UsageSnapshotInput): UsageSnapshot {
       ...(record.percentRemaining !== undefined && { percentRemaining: record.percentRemaining }),
       ...(record.remaining !== undefined && { remaining: record.remaining }),
       ...(record.currency !== undefined && { currency: record.currency }),
+      ...(record.initialBudget !== undefined && { initialBudget: record.initialBudget }),
+      ...(record.identity !== undefined && { identity: record.identity }),
       ...(record.resetAt !== undefined && { resetAt: record.resetAt }),
       ...(record.resetAt !== undefined && { daysLeft: daysLeft(record.resetAt, input.now) }),
       ...(record.fetchedAt !== undefined && { fetchedAt: record.fetchedAt }),
@@ -354,43 +448,74 @@ export function seedSnapshot(config: {
 const causeSuffix = (status: number | undefined): string => (status !== undefined ? ` (status ${status})` : "")
 
 /**
+ * The sidebar line's label: the session's real identity when the ID token
+ * carries an email (the EMAIL ONLY - the ID token's name never renders),
+ * the account name as the honest fallback when it does not (an API-key
+ * account has no ID token). The footer status line keeps the ACCOUNT NAME
+ * by design: the identity is the sidebar's line.
+ */
+const sidebarLabel = (account: UsageAccount): string => account.identity?.email ?? account.name
+
+/**
  * The per-account sidebar line, in preference order, every state honest and
  * inline: usage-limited (the API's verbatim sentence plus status), fetch
- * failed (the real cause), pending, then the figures (percent, days label,
- * and the secondary remaining figure when remaining and currency exist).
+ * failed (the real cause), pending, then the figures (the two-decimal
+ * percent, the days label, and the secondary remaining figure with its
+ * currency symbol when remaining and currency exist).
  */
 export function sidebarAccountLine(account: UsageAccount, now: number): string {
+  const label = sidebarLabel(account)
   if (account.usageLimited !== undefined)
-    return `${account.name}: limited - ${account.usageLimited.message}${causeSuffix(account.usageLimited.status)}`
+    return `${label}: limited - ${account.usageLimited.message}${causeSuffix(account.usageLimited.status)}`
   if (account.error !== undefined)
-    return `${account.name}: budget failed - ${account.error.message}${causeSuffix(account.error.status)}`
-  if (account.percentRemaining === undefined) return `${account.name}: budget pending`
-  const parts = [`${account.name}: ${account.percentRemaining}% left`]
-  const label = daysLabel(account.resetAt, now)
-  if (label !== "") parts.push(label)
+    return `${label}: budget failed - ${account.error.message}${causeSuffix(account.error.status)}`
+  if (account.percentRemaining === undefined) return `${label}: budget pending`
+  const parts = [`${label}: ${percentLabel(account.percentRemaining)}% left`]
+  const label2 = daysLabel(account.resetAt, now)
+  if (label2 !== "") parts.push(label2)
   if (account.remaining !== undefined && account.currency !== undefined)
-    parts.push(`${account.remaining.toFixed(2)} ${account.currency} left`)
+    parts.push(`${moneyLabel(account.remaining, account.currency)} left`)
   return parts.join(", ")
 }
 
-/** The auto aggregate line: the summed remaining per currency, the account count, and the named limited accounts. */
-export function aggregateLine(group: UsageAggregateGroup): string {
+/**
+ * The auto aggregate line: the symbol-prefixed summed remaining, the
+ * aggregated percent usage (the combined used over the combined allowance,
+ * two decimals; omitted when underivable), the closest renewal's days label
+ * (omitted when no renewal is known), the account count, and the named
+ * limited accounts.
+ */
+export function aggregateLine(group: UsageAggregateGroup, now: number): string {
+  const parts = [`auto: ${moneyLabel(group.sum, group.currency)} left`]
+  if (group.percentUsed !== undefined) parts.push(`${percentLabel(group.percentUsed)}% used`)
+  const label = daysLabel(group.closestResetAt, now)
+  if (label !== "") parts.push(label)
+  parts.push(`across ${group.count} accounts`)
   const limited = group.limited.length > 0 ? ` (limited: ${group.limited.join(", ")})` : ""
-  return `auto: ${group.sum.toFixed(2)} ${group.currency} left across ${group.count} accounts${limited}`
+  return parts.join(", ") + limited
 }
 
 /**
  * The footer status line: an account selection renders the same honest states
- * as the sidebar (percent and days, no secondary figure in the footer), an
- * auto selection renders the aggregated remaining per currency group, and no
- * selection renders an empty line (the claim stays registered but draws
+ * as the sidebar (the two-decimal percent and days, the ACCOUNT NAME as the
+ * label - the identity email never renders here; no secondary figure in the
+ * footer), an auto selection renders the aggregated remaining per currency
+ * group with the currency symbol, the aggregated percent and the closest
+ * renewal's days label (its leaner shape: no count, no limited names), and
+ * no selection renders an empty line (the claim stays registered but draws
  * nothing: honest absence).
  */
 export function statusLine(selection: UsageSelection | undefined, snapshot: UsageSnapshot, now: number): string {
   if (selection === undefined) return ""
   if (selection.kind === "auto")
     return aggregateRemaining(snapshot.accounts)
-      .map((group) => `auto: ${group.sum.toFixed(2)} ${group.currency} left`)
+      .map((group) => {
+        const parts = [`auto: ${moneyLabel(group.sum, group.currency)} left`]
+        if (group.percentUsed !== undefined) parts.push(`${percentLabel(group.percentUsed)}% used`)
+        const label = daysLabel(group.closestResetAt, now)
+        if (label !== "") parts.push(label)
+        return parts.join(", ")
+      })
       .join("; ")
   const account = selection.account
   if (account.usageLimited !== undefined)
@@ -400,6 +525,6 @@ export function statusLine(selection: UsageSelection | undefined, snapshot: Usag
   if (account.percentRemaining === undefined) return `${account.name}: budget pending`
   const label = daysLabel(account.resetAt, now)
   return label === ""
-    ? `${account.name}: ${account.percentRemaining}% left`
-    : `${account.name}: ${account.percentRemaining}% left, ${label}`
+    ? `${account.name}: ${percentLabel(account.percentRemaining)}% left`
+    : `${account.name}: ${percentLabel(account.percentRemaining)}% left, ${label}`
 }

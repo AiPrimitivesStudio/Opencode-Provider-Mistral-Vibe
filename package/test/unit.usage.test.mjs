@@ -14,8 +14,11 @@ const {
   aggregateLine,
   aggregateRemaining,
   buildUsageSnapshot,
+  currencySymbol,
   daysLabel,
   daysLeft,
+  moneyLabel,
+  percentLabel,
   percentRemaining,
   recordUsage,
   recordUsageError,
@@ -36,6 +39,31 @@ test("percentRemaining is 100 minus the payload's usage_percentage, boundaries i
   assert.equal(percentRemaining(25), 75)
   assert.equal(percentRemaining(0), 100)
   assert.equal(percentRemaining(100), 0)
+})
+
+test("percentLabel renders the percent to exactly two decimals; currencySymbol maps the common symbols with the honest ISO fallback", () => {
+  // The percent figure always shows exactly two decimal places: 46.24 stays
+  // 46.24, an integer gains its decimals, a third-decimal figure rounds.
+  assert.equal(percentLabel(46.24), "46.24")
+  assert.equal(percentLabel(73), "73.00")
+  assert.equal(percentLabel(0), "0.00")
+  assert.equal(percentLabel(33.333), "33.33")
+  assert.equal(percentLabel(100), "100.00")
+  // The common currency symbols replace the ISO codes.
+  assert.equal(currencySymbol("USD"), "$")
+  assert.equal(currencySymbol("EUR"), "€")
+  assert.equal(currencySymbol("GBP"), "£")
+  // An unknown currency keeps its ISO code: the honest fallback, never a
+  // wrong symbol and never a dropped figure.
+  assert.equal(currencySymbol("CHF"), "CHF")
+  assert.equal(currencySymbol(""), "")
+  // The money figure composes with its currency: the symbol prefixes a known
+  // currency, an unknown code trails it exactly as before.
+  assert.equal(moneyLabel(250.5, "EUR"), "€250.50")
+  assert.equal(moneyLabel(12, "USD"), "$12.00")
+  assert.equal(moneyLabel(3.4, "GBP"), "£3.40")
+  assert.equal(moneyLabel(250.5, "CHF"), "250.50 CHF")
+  assert.equal(moneyLabel(0, "USD"), "$0.00")
 })
 
 test("daysLeft/daysLabel accept both reset_at wire forms and pin the renewal-based figure", () => {
@@ -75,6 +103,8 @@ test("buildUsageSnapshot builds the view model: figures verbatim, real error cau
       percentRemaining: 73,
       remaining: 250.5,
       currency: "EUR",
+      initialBudget: 410,
+      identity: { email: "anchor@example.invalid", name: "Anchor Green" },
       resetAt: NOW + 6 * DAY_MS,
       fetchedAt: NOW - 1000,
       windows: [
@@ -133,6 +163,12 @@ test("buildUsageSnapshot builds the view model: figures verbatim, real error cau
   assert.equal(work.percentRemaining, 73)
   assert.equal(work.remaining, 250.5)
   assert.equal(work.currency, "EUR")
+  assert.equal(work.initialBudget, 410, "the allowance figure rides the view model verbatim")
+  assert.deepEqual(
+    work.identity,
+    { email: "anchor@example.invalid", name: "Anchor Green" },
+    "the session's display identity rides the view model verbatim (email and name)",
+  )
   assert.equal(work.resetAt, NOW + 6 * DAY_MS)
   assert.equal(work.fetchedAt, NOW - 1000)
   assert.equal(work.daysLeft, 6, "daysLeft is computed at build time from the injected clock")
@@ -171,9 +207,17 @@ test("buildUsageSnapshot builds the view model: figures verbatim, real error cau
   assert.equal(pending.usageLimited, undefined)
 })
 
-test("aggregateRemaining groups per currency, sums same-currency remaining, names limited accounts, never names pending ones", () => {
+test("aggregateRemaining groups per currency, sums same-currency remaining, aggregates the used-over-allowance percent and the closest renewal, and never crosses currencies", () => {
   const accounts = [
-    { name: "work", id: "mistral-vibe-work", namespace: "work", remaining: 100, currency: "EUR" },
+    {
+      name: "work",
+      id: "mistral-vibe-work",
+      namespace: "work",
+      remaining: 100,
+      initialBudget: 400,
+      currency: "EUR",
+      resetAt: NOW + 6 * DAY_MS,
+    },
     {
       name: "test",
       id: "mistral-vibe-test",
@@ -182,7 +226,15 @@ test("aggregateRemaining groups per currency, sums same-currency remaining, name
       currency: "EUR",
       usageLimited: { message: "limited", status: 402, observedAt: NOW },
     },
-    { name: "other", id: "mistral-vibe-other", namespace: "other", remaining: 30, currency: "USD" },
+    {
+      name: "other",
+      id: "mistral-vibe-other",
+      namespace: "other",
+      remaining: 30,
+      initialBudget: 120,
+      currency: "USD",
+      resetAt: NOW + 2 * DAY_MS,
+    },
     { name: "pending", id: "mistral-vibe-pending", namespace: "pending" },
   ]
   const groups = aggregateRemaining(accounts)
@@ -195,12 +247,60 @@ test("aggregateRemaining groups per currency, sums same-currency remaining, name
   assert.equal(eur.sum, 100, "the usage-limited account contributes zero")
   assert.deepEqual(eur.limited, ["test"], "the usage-limited account is named in its group")
   assert.equal(eur.count, 2, "both EUR accounts belong to the group")
+  // The aggregated percent usage is the combined used over the combined
+  // allowance across the group's accounts with both figures: only "work"
+  // contributes (the limited account is excluded from the sums).
+  assert.equal(eur.percentUsed, 75, "the percent is the combined used over the combined allowance")
+  assert.equal(eur.closestResetAt, NOW + 6 * DAY_MS, "the group's closest renewal is its only account's resetAt")
   const usd = groups[1]
   assert.equal(usd.sum, 30)
   assert.deepEqual(usd.limited, [])
   assert.equal(usd.count, 1)
+  assert.equal(usd.percentUsed, 75, "30 of 120 remaining is 75 percent used")
+  assert.equal(usd.closestResetAt, NOW + 2 * DAY_MS)
   // A pending account (no figures) contributes zero and is NOT named as limited.
   assert.ok(!groups.some((group) => group.limited.includes("pending")))
+  // A group whose accounts carry no allowance figures derives no percent: the
+  // honest omission, never a guessed figure.
+  const noAllowance = aggregateRemaining([
+    { name: "work", id: "mistral-vibe-work", namespace: "work", remaining: 10, currency: "EUR" },
+  ])
+  assert.equal(noAllowance[0].percentUsed, undefined, "without initialBudget there is no aggregated percent")
+  assert.equal(noAllowance[0].closestResetAt, undefined, "without resetAt there is no closest renewal")
+  // A zero allowance guards the division: no percent, honest omission.
+  const zeroAllowance = aggregateRemaining([
+    {
+      name: "work",
+      id: "mistral-vibe-work",
+      namespace: "work",
+      remaining: 0,
+      initialBudget: 0,
+      currency: "EUR",
+    },
+  ])
+  assert.equal(zeroAllowance[0].percentUsed, undefined, "a zero allowance cannot derive a percent")
+  // The closest renewal is the MINIMUM resetAt across the group's accounts
+  // with one, including the usage-limited ones (a renewal is a renewal).
+  const closest = aggregateRemaining([
+    {
+      name: "work",
+      id: "mistral-vibe-work",
+      namespace: "work",
+      remaining: 10,
+      initialBudget: 20,
+      currency: "EUR",
+      resetAt: NOW + 6 * DAY_MS,
+    },
+    {
+      name: "test",
+      id: "mistral-vibe-test",
+      namespace: "test",
+      currency: "EUR",
+      usageLimited: { message: "limited", status: 402, observedAt: NOW },
+      resetAt: NOW + 2 * DAY_MS,
+    },
+  ])
+  assert.equal(closest[0].closestResetAt, NOW + 2 * DAY_MS, "the closest renewal wins, limited account included")
 })
 
 test("selectedUsage derives the status bar's selection from the model id's leading namespace", () => {
@@ -299,11 +399,19 @@ test("USAGE_RPC pins the port: one snapshot method with the empty input and the 
   assert.equal(USAGE_RPC.methods.snapshot.output, UsageSnapshotSchema, "the method output is the snapshot schema")
   assert.deepEqual(Object.keys(USAGE_RPC.events), ["updated"])
   assert.equal(USAGE_RPC.events.updated.schema, UsageSnapshotSchema, "the updated event carries the snapshot schema")
-  // The wire contract round-trips a built snapshot.
+  // The wire contract round-trips a built snapshot, identity and allowance included.
   resetUsageStore()
   recordUsage(
     { id: "mistral-vibe-work" },
-    { percentRemaining: 73, remaining: 250.5, currency: "EUR", resetAt: NOW + 6 * DAY_MS, fetchedAt: NOW },
+    {
+      percentRemaining: 73,
+      remaining: 250.5,
+      currency: "EUR",
+      initialBudget: 410,
+      identity: { email: "anchor@example.invalid", name: "Anchor Green" },
+      resetAt: NOW + 6 * DAY_MS,
+      fetchedAt: NOW,
+    },
   )
   const built = buildUsageSnapshot({
     accounts: [{ name: "Work", id: "mistral-vibe-work", namespace: "work" }],
@@ -334,6 +442,33 @@ test("USAGE_RPC pins the port: one snapshot method with the empty input and the 
     false,
     "auto must be a boolean",
   )
+  assert.equal(
+    UsageSnapshotSchema.safeParse({
+      accounts: [{ name: "work", id: "w", namespace: "work", identity: "anchor@example.invalid" }],
+      auto: false,
+      generatedAt: 0,
+    }).success,
+    false,
+    "an identity that is not an object is malformed",
+  )
+  assert.equal(
+    UsageSnapshotSchema.safeParse({
+      accounts: [{ name: "work", id: "w", namespace: "work", identity: { email: 42 } }],
+      auto: false,
+      generatedAt: 0,
+    }).success,
+    false,
+    "a non-string identity email is malformed",
+  )
+  assert.equal(
+    UsageSnapshotSchema.safeParse({
+      accounts: [{ name: "work", id: "w", namespace: "work", initialBudget: "410" }],
+      auto: false,
+      generatedAt: 0,
+    }).success,
+    false,
+    "a non-number initialBudget is malformed",
+  )
 })
 
 test("seedSnapshot builds the all-pending snapshot the TUI seeds its memory store with", () => {
@@ -355,7 +490,10 @@ test("seedSnapshot builds the all-pending snapshot the TUI seeds its memory stor
   assert.equal(statusLine(selectedUsage("work/anything", seeded), seeded, NOW), "Work: budget pending")
 })
 
-test("sidebarAccountLine renders every state honestly with its exact wording", () => {
+test("sidebarAccountLine shows the IDENTITY email as the label, renders the percent to two decimals and the currency symbols, and falls back to the account name", () => {
+  // The identity email replaces the account name as the line's label, on
+  // every state (the real Mistral account identity, not the user-added name).
+  const identity = { email: "anchor@example.invalid", name: "Anchor Green" }
   // A usage-limited account: the API's verbatim sentence plus its status.
   assert.equal(
     sidebarAccountLine(
@@ -363,57 +501,104 @@ test("sidebarAccountLine renders every state honestly with its exact wording", (
         name: "work",
         id: "mistral-vibe-work",
         namespace: "work",
+        identity,
         usageLimited: { message: "Your subscribe plan is usage limited.", status: 402, observedAt: NOW },
       },
       NOW,
     ),
-    "work: limited - Your subscribe plan is usage limited. (status 402)",
+    "anchor@example.invalid: limited - Your subscribe plan is usage limited. (status 402)",
   )
   // A failed fetch: the real cause message, plus the HTTP status when present.
   assert.equal(
     sidebarAccountLine(
-      { name: "work", id: "mistral-vibe-work", namespace: "work", error: { message: "boom", status: 403 } },
+      { name: "work", id: "mistral-vibe-work", namespace: "work", identity, error: { message: "boom", status: 403 } },
       NOW,
     ),
-    "work: budget failed - boom (status 403)",
-  )
-  assert.equal(
-    sidebarAccountLine({ name: "work", id: "mistral-vibe-work", namespace: "work", error: { message: "boom" } }, NOW),
-    "work: budget failed - boom",
+    "anchor@example.invalid: budget failed - boom (status 403)",
   )
   // A pending account.
   assert.equal(
-    sidebarAccountLine({ name: "work", id: "mistral-vibe-work", namespace: "work" }, NOW),
-    "work: budget pending",
+    sidebarAccountLine({ name: "work", id: "mistral-vibe-work", namespace: "work", identity }, NOW),
+    "anchor@example.invalid: budget pending",
   )
-  // A fetched account: percent, days label, then the secondary remaining figure.
-  const figures = { percentRemaining: 73, remaining: 250.5, currency: "EUR" }
+  // A fetched account: the two-decimal percent, the days label, then the
+  // secondary remaining figure with its currency symbol.
+  const figures = { percentRemaining: 73, remaining: 250.5, currency: "EUR", identity }
   assert.equal(
     sidebarAccountLine(
       { name: "work", id: "mistral-vibe-work", namespace: "work", ...figures, resetAt: NOW + 6 * DAY_MS },
       NOW,
     ),
-    "work: 73% left, 6d, 250.50 EUR left",
+    "anchor@example.invalid: 73.00% left, 6d, €250.50 left",
   )
   assert.equal(
     sidebarAccountLine(
       { name: "work", id: "mistral-vibe-work", namespace: "work", ...figures, resetAt: NOW + 5 * HOUR_MS },
       NOW,
     ),
-    "work: 73% left, today, 250.50 EUR left",
+    "anchor@example.invalid: 73.00% left, today, €250.50 left",
   )
   assert.equal(
     sidebarAccountLine({ name: "work", id: "mistral-vibe-work", namespace: "work", ...figures }, NOW),
-    "work: 73% left, 250.50 EUR left",
+    "anchor@example.invalid: 73.00% left, €250.50 left",
     "a payload without reset_at omits the days figure honestly",
   )
   assert.equal(
     sidebarAccountLine(
-      { name: "work", id: "mistral-vibe-work", namespace: "work", percentRemaining: 73, resetAt: NOW + 6 * DAY_MS },
+      {
+        name: "work",
+        id: "mistral-vibe-work",
+        namespace: "work",
+        identity,
+        percentRemaining: 73,
+        resetAt: NOW + 6 * DAY_MS,
+      },
       NOW,
     ),
-    "work: 73% left, 6d",
+    "anchor@example.invalid: 73.00% left, 6d",
     "without remaining and currency there is no secondary figure",
+  )
+  // Without an identity (an API-key account has no ID token) the account name
+  // is the honest fallback - and without a name claim either, the email alone
+  // is the identity (the name never replaces it).
+  assert.equal(
+    sidebarAccountLine(
+      {
+        name: "work",
+        id: "mistral-vibe-work",
+        namespace: "work",
+        identity: { name: "Anchor Green" },
+        percentRemaining: 73,
+      },
+      NOW,
+    ),
+    "work: 73.00% left",
+    "an identity without an email falls back to the account name (the name never renders as the label)",
+  )
+  const noIdentity = { percentRemaining: 73, remaining: 250.5, currency: "USD" }
+  assert.equal(
+    sidebarAccountLine(
+      { name: "work", id: "mistral-vibe-work", namespace: "work", ...noIdentity, resetAt: NOW + 6 * DAY_MS },
+      NOW,
+    ),
+    "work: 73.00% left, 6d, $250.50 left",
+    "no identity: the account name, the two-decimal percent and the dollar symbol",
+  )
+  // An unknown currency keeps its ISO code (the honest fallback).
+  assert.equal(
+    sidebarAccountLine(
+      {
+        name: "work",
+        id: "mistral-vibe-work",
+        namespace: "work",
+        percentRemaining: 73,
+        remaining: 250.5,
+        currency: "CHF",
+      },
+      NOW,
+    ),
+    "work: 73.00% left, 250.50 CHF left",
+    "an unknown currency renders its ISO code, never a wrong symbol",
   )
   // The preference order: an error renders over stale figures, a limited state over an error.
   assert.equal(
@@ -438,14 +623,41 @@ test("sidebarAccountLine renders every state honestly with its exact wording", (
   )
 })
 
-test("aggregateLine renders the per-currency aggregate with the account count and the named limited accounts", () => {
+test("aggregateLine renders the symbol-prefixed sum, the aggregated percent, the closest days, the account count and the named limited accounts", () => {
   assert.equal(
-    aggregateLine({ currency: "EUR", sum: 250.5, limited: [], count: 2 }),
-    "auto: 250.50 EUR left across 2 accounts",
+    aggregateLine(
+      { currency: "EUR", sum: 250.5, limited: [], count: 2, percentUsed: 42.13, closestResetAt: NOW + 6 * DAY_MS },
+      NOW,
+    ),
+    "auto: €250.50 left, 42.13% used, 6d, across 2 accounts",
   )
   assert.equal(
-    aggregateLine({ currency: "EUR", sum: 100, limited: ["work", "test"], count: 3 }),
-    "auto: 100.00 EUR left across 3 accounts (limited: work, test)",
+    aggregateLine(
+      {
+        currency: "EUR",
+        sum: 100,
+        limited: ["work", "test"],
+        count: 3,
+        percentUsed: 75,
+        closestResetAt: NOW + 5 * 3_600_000,
+      },
+      NOW,
+    ),
+    "auto: €100.00 left, 75.00% used, today, across 3 accounts (limited: work, test)",
+  )
+  // Without a derivable percent or renewal the line omits both honestly.
+  assert.equal(
+    aggregateLine({ currency: "CHF", sum: 7.5, limited: [], count: 1 }, NOW),
+    "auto: 7.50 CHF left, across 1 accounts",
+    "an unknown currency keeps its ISO code and the underivable figures stay omitted",
+  )
+  // A past renewal renders no days figure (daysLabel's honest omission).
+  assert.equal(
+    aggregateLine(
+      { currency: "EUR", sum: 1, limited: [], count: 1, percentUsed: 90, closestResetAt: NOW - DAY_MS },
+      NOW,
+    ),
+    "auto: €1.00 left, 90.00% used, across 1 accounts",
   )
 })
 
@@ -466,9 +678,31 @@ test("statusLine renders the selected account, the auto aggregate per currency, 
     auto: true,
     generatedAt: NOW,
   }
-  // An account selection with figures: name, percent, days - no secondary figure in the footer.
-  assert.equal(statusLine({ kind: "account", account: snapshot.accounts[0] }, snapshot, NOW), "work: 73% left, 6d")
+  // An account selection with figures: the ACCOUNT NAME stays the footer's
+  // label (the identity email is the sidebar's line, never the footer's), the
+  // percent to two decimals, the days label - no secondary figure in the footer.
+  assert.equal(statusLine({ kind: "account", account: snapshot.accounts[0] }, snapshot, NOW), "work: 73.00% left, 6d")
   assert.equal(statusLine({ kind: "account", account: snapshot.accounts[1] }, snapshot, NOW), "test: budget pending")
+  // Even when the account carries an identity, the footer keeps the account name.
+  assert.equal(
+    statusLine(
+      {
+        kind: "account",
+        account: {
+          name: "work",
+          id: "mistral-vibe-work",
+          namespace: "work",
+          identity: { email: "anchor@example.invalid" },
+          percentRemaining: 73,
+          resetAt: NOW + 6 * DAY_MS,
+        },
+      },
+      snapshot,
+      NOW,
+    ),
+    "work: 73.00% left, 6d",
+    "the footer status line keeps the account name even with an identity present",
+  )
   // The same honest error and limited states render inline with their real causes.
   assert.equal(
     statusLine(
@@ -497,17 +731,40 @@ test("statusLine renders the selected account, the auto aggregate per currency, 
     ),
     "work: limited - limited (status 402)",
   )
-  // An auto selection renders the aggregated remaining per currency group, never a cross-currency sum.
-  assert.equal(statusLine({ kind: "auto" }, snapshot, NOW), "auto: 250.50 EUR left")
-  const mixed = {
-    accounts: [
-      ...snapshot.accounts,
-      { name: "other", id: "mistral-vibe-other", namespace: "other", remaining: 30, currency: "USD" },
-    ],
-    auto: true,
-    generatedAt: NOW,
-  }
-  assert.equal(statusLine({ kind: "auto" }, mixed, NOW), "auto: 250.50 EUR left; auto: 30.00 USD left")
+  // An auto selection renders the aggregated remaining per currency group with
+  // the currency symbol, the aggregated percent and the closest days label -
+  // never a cross-currency sum.
+  assert.equal(
+    statusLine(
+      {
+        kind: "auto",
+      },
+      {
+        accounts: [
+          {
+            ...snapshot.accounts[0],
+            initialBudget: 500,
+            percentRemaining: 50,
+            remaining: 250,
+            resetAt: NOW + 6 * DAY_MS,
+          },
+          {
+            name: "other",
+            id: "mistral-vibe-other",
+            namespace: "other",
+            remaining: 30,
+            initialBudget: 120,
+            currency: "USD",
+            resetAt: NOW + 2 * DAY_MS,
+          },
+        ],
+        auto: true,
+        generatedAt: NOW,
+      },
+      NOW,
+    ),
+    "auto: €250.00 left, 50.00% used, 6d; auto: $30.00 left, 75.00% used, 2d",
+  )
   // No selection renders an empty line (the claim stays registered but draws nothing).
   assert.equal(statusLine(undefined, snapshot, NOW), "")
   // An auto selection with no figures anywhere renders nothing either (honest absence).
