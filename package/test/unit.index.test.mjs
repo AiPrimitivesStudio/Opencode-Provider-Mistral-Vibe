@@ -1493,6 +1493,68 @@ test("the refresh command runs the budget refresh for a single-account config to
   }
 })
 
+test("the status command refreshes the budgets and publishes the snapshot before rendering (the sidebar stays current)", async () => {
+  const { _setStatusDeps } = await import("../src/status.ts")
+  // The five zero-spend probes stay seamed (offline, no spawns); the auto-state
+  // and clock reads stay on their PRODUCTION defaults so the refreshed budget
+  // is observable in the real runtime store.
+  _setStatusDeps({
+    probeVersion: async () => PIN,
+    store: async () => ({ state: "exists-readable" }),
+    backend: async () => ({ ok: true }),
+    bridge: async () => ({
+      catalog: {
+        type: "catalog",
+        version: "3.1.3",
+        source: "remote",
+        models: [
+          { id: "model-a", name: "A", context: 5, output: 5, images: false, efforts: [], authenticated: true },
+          { id: "model-b", name: "B", context: 5, output: 5, images: false, efforts: [], authenticated: false },
+        ],
+      },
+    }),
+    log: async () => ({ exists: true, size: 1234 }),
+  })
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "Mistral Vibe" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // Let the setup fetch land so the command's own refresh is provable.
+    await poll(() => autoState("mistral-vibe").budget !== undefined, {
+      timeoutMs: 20_000,
+      intervalMs: 25,
+      label: "the setup-time budget fetch",
+    })
+    const fetchedAtBefore = autoState("mistral-vibe").budget.fetchedAt
+    const emitsBefore = ctx.calls.rpcEmits.filter((emit) => emit.name === "updated").length
+    const writesBefore = ctx.calls.storageSet.filter((entry) => entry.key === "usage-snapshot").length
+    await command(ctx, "opencode-mistral-vibe:status").execute({
+      sessionID: "ses_test",
+      prompt: { text: "" },
+      delivery: "steer",
+    })
+    assert.ok(
+      autoState("mistral-vibe").budget.fetchedAt > fetchedAtBefore,
+      "the command's budget refresh ran before the snapshot was rendered",
+    )
+    assert.ok(
+      ctx.calls.rpcEmits.filter((emit) => emit.name === "updated").length > emitsBefore,
+      "the usage-snapshot publish emitted the updated event (the sidebar push)",
+    )
+    assert.ok(
+      ctx.calls.storageSet.filter((entry) => entry.key === "usage-snapshot").length > writesBefore,
+      "the durable usage-snapshot copy was written again",
+    )
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+  } finally {
+    await teardown()
+    _setStatusDeps(undefined)
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
 test("the 30-minute catalog tick refreshes every account's catalog and teardown clears it", async () => {
   const { _setCatalogTick, CATALOG_REFRESH_MS } = await import("../src/index.ts")
   let trigger
@@ -1843,8 +1905,9 @@ const STATUS_DESCRIPTION =
   "Show per-account connection, budget, usage limits, cooldowns, catalog sources, the runtime line and the zero-spend health probes"
 const MODELS_DESCRIPTION = "List each account's models with costs and authenticated state"
 const REFRESH_DESCRIPTION = "Refresh every account's catalog and budget now, then summarize"
-const STATUS_FOOTER =
-  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, usage limits, 429 cooldowns - to pick the account that serves each request."
+const STATUS_FOOTER_REMOVED =
+  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts)"
+const STATUS_LOG_TAIL = "present, 1234 bytes (cap 100000 bytes, rotations .1/.2/.3 with the oldest dropped)"
 const MODELS_FOOTER =
   "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const EVERY_ACCOUNT_LINE = "Budget refresh: ran (the same fetch the 5-minute cadence uses for every account)."
@@ -1940,7 +2003,7 @@ test("the status command steers exactly ONE message from the seeded in-memory st
     assert.equal(steered.delivery, "steer")
     assert.ok(
       steered.text.startsWith(
-        "opencode-mistral-vibe status: the snapshot sections below read only the plugin's in-memory state; the health sections run the zero-spend probes (never a completion) - nothing else was probed or fetched.",
+        "opencode-mistral-vibe status: the command first runs the same budget refresh and usage-snapshot publish the refresh command runs (a zero-completion plan read, never a completion), then renders the snapshot sections from the plugin's in-memory state; the health sections run the zero-spend probes.",
       ),
     )
     assert.ok(
@@ -1991,7 +2054,14 @@ test("the status command steers exactly ONE message from the seeded in-memory st
       ),
       "the diagnostics log's stat renders with the cap note",
     )
-    assert.ok(steered.text.endsWith(STATUS_FOOTER), "the auto-provider footer closes the message")
+    assert.ok(
+      !steered.text.includes(STATUS_FOOTER_REMOVED),
+      "no static auto-route paragraph rides the status message (removed as documentation, not status data)",
+    )
+    assert.ok(
+      steered.text.endsWith(STATUS_LOG_TAIL),
+      "the diagnostics log's stat line closes the message (the failure never truncates it)",
+    )
   } finally {
     await teardown()
     _setStatusDeps(undefined)

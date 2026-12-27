@@ -17,6 +17,7 @@ const {
   currencySymbol,
   daysLabel,
   daysLeft,
+  distinctWindows,
   moneyLabel,
   percentLabel,
   percentRemaining,
@@ -87,6 +88,48 @@ test("daysLeft/daysLabel accept both reset_at wire forms and pin the renewal-bas
   assert.equal(daysLabel(past, NOW), "")
   // A delta of exactly zero is not "today" (non-positive).
   assert.equal(daysLabel(NOW, NOW), "")
+})
+
+test("distinctWindows drops only proven mirrors and keeps every distinct or unprovable window", () => {
+  const RESET = NOW + 709 * HOUR_MS
+  const month = { name: "month", amount: 300, usage_percentage: 19.75, resets_at: RESET }
+  // The mirror: BOTH figures match the top-level (the percent through the
+  // percentRemaining round-trip, the reset instant exact) - dropped, because
+  // the top-level budget already rendered those figures once.
+  assert.deepEqual(distinctWindows([month], { usagePercentage: 100 - 80.25, resetAt: RESET }), [])
+  // A non-dyadic percent still mirrors: the round-trip back through
+  // percentRemaining differs from the payload's own figure by ~1e-14, far
+  // inside the comparison tolerance.
+  assert.deepEqual(
+    distinctWindows([{ name: "month", amount: 300, usage_percentage: 14.6598457, resets_at: "2026-12-26T00:00:00Z" }], {
+      usagePercentage: 14.659845700000005,
+      resetAt: Date.parse("2026-12-26T00:00:00Z"),
+    }),
+    [],
+  )
+  // The string wire form parses to the same instant as the numeric one.
+  assert.deepEqual(
+    distinctWindows([{ ...month, resets_at: new Date(RESET).toISOString() }], {
+      usagePercentage: 19.75,
+      resetAt: RESET,
+    }),
+    [],
+  )
+  // Distinct figures keep the window: a different percent, a different reset,
+  // a window without resets_at (nothing can be proven), and a resetAt-less
+  // top level all render.
+  assert.deepEqual(distinctWindows([month], { usagePercentage: 42.5, resetAt: RESET }), [month])
+  assert.deepEqual(distinctWindows([month], { usagePercentage: 19.75, resetAt: RESET + 1 }), [month])
+  const noReset = { name: "month", amount: 300, usage_percentage: 19.75 }
+  assert.deepEqual(distinctWindows([noReset], { usagePercentage: 19.75, resetAt: RESET }), [noReset])
+  // Without the top-level comparison figures nothing can be proven a mirror,
+  // so every window stays (honest, never a guess).
+  assert.deepEqual(distinctWindows([month], {}), [month])
+  assert.deepEqual(distinctWindows([month], { resetAt: RESET }), [month])
+  assert.deepEqual(distinctWindows([month], { usagePercentage: 19.75 }), [month])
+  // Mixed sets: the mirror drops, the distinct sibling stays, order preserved.
+  const week = { name: "week", amount: 100, usage_percentage: 61.2, resets_at: RESET + HOUR_MS }
+  assert.deepEqual(distinctWindows([month, week], { usagePercentage: 19.75, resetAt: RESET }), [week])
 })
 
 test("buildUsageSnapshot builds the view model: figures verbatim, real error causes, merged usageLimited, pending accounts, config order", () => {

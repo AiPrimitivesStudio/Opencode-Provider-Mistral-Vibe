@@ -284,6 +284,38 @@ export function daysLabel(resetAt: number | string | undefined, now: number): st
   return `${daysLeft(resetAt, now)}d`
 }
 
+/**
+ * The percent comparison's tolerance: the top-level usage percentage is
+ * recovered as 100 minus the recorded percentRemaining, and that double
+ * round-trip can differ from the payload's own figure by ~1e-14 - far inside
+ * this bound, which is itself far below any meaningful percent difference.
+ */
+const PERCENT_EPSILON = 1e-9
+
+/**
+ * The windows that ADD information beyond the top-level budget. The payload's
+ * top-level figures commonly mirror one window (the month window repeating
+ * the top-level usage_percentage and reset instant); such a window renders
+ * nowhere, because the top-level budget already rendered those figures once.
+ * A window is a proven mirror only when BOTH its figures match the
+ * top-level's - any difference (a genuine weekly window, a month whose figures
+ * diverge) keeps the window - and without the top-level comparison figures
+ * nothing can be proven, so every window stays (honest, never a guess).
+ */
+export function distinctWindows<W extends { readonly usage_percentage: number; readonly resets_at?: string | number }>(
+  windows: readonly W[],
+  topLevel: { readonly usagePercentage?: number; readonly resetAt?: number },
+): readonly W[] {
+  return windows.filter((window) => {
+    const resetsAt = typeof window.resets_at === "string" ? Date.parse(window.resets_at) : window.resets_at
+    const mirrorsReset = resetsAt !== undefined && topLevel.resetAt !== undefined && resetsAt === topLevel.resetAt
+    const mirrorsPercent =
+      topLevel.usagePercentage !== undefined &&
+      Math.abs(window.usage_percentage - topLevel.usagePercentage) < PERCENT_EPSILON
+    return !(mirrorsReset && mirrorsPercent)
+  })
+}
+
 /** One per-currency aggregate group: the summed remaining, the usage-limited account names, and the group's account count. */
 export interface UsageAggregateGroup {
   readonly currency: string

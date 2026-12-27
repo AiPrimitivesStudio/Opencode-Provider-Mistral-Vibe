@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { homedir } from "node:os"
+import { join } from "node:path"
 
 // The status, refresh-summary and models builders (plan-visibility-commands.md T1):
 // every test runs offline through injected deps - no real state, no spawns, no
@@ -27,13 +29,17 @@ const GATE = `${PIN.split(".").slice(0, 2).join(".")}.x`
 const NOW = Date.parse("2026-12-03T15:00:00.000Z")
 
 const HEADER_STATUS =
-  "opencode-mistral-vibe status: the snapshot sections below read only the plugin's in-memory state; the health sections run the zero-spend probes (never a completion) - nothing else was probed or fetched."
+  "opencode-mistral-vibe status: the command first runs the same budget refresh and usage-snapshot publish the refresh command runs (a zero-completion plan read, never a completion), then renders the snapshot sections from the plugin's in-memory state; the health sections run the zero-spend probes."
 const HEADER_REFRESH =
   "opencode-mistral-vibe refresh: the refresh ran on demand; the summary below is the state after it."
 const HEADER_MODELS =
   "opencode-mistral-vibe models: the per-account lists below come from the plugin's in-memory catalogs."
-const FOOTER_STATUS =
-  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, usage limits, 429 cooldowns - to pick the account that serves each request."
+const FOOTER_REMOVED =
+  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts)"
+// The message's new last line: the diagnostics log's stat render (the static
+// auto-route paragraph is gone from the status message - it was documentation,
+// not status data).
+const LOG_TAIL = "present, 1234 bytes (cap 100000 bytes, rotations .1/.2/.3 with the oldest dropped)"
 const FOOTER_MODELS =
   "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const NO_PRICE = "no price entry yet (a blank cost in OpenCode means the same - never free usage)"
@@ -139,7 +145,55 @@ test("every account line: connected with counts, not connected, and a failed con
     !message.includes(", main"),
     "no account renders a ', main' label - every account renders uniformly by name",
   )
-  assert.ok(message.endsWith(FOOTER_STATUS), "the auto-provider footer closes the message")
+  assert.ok(
+    !message.includes(FOOTER_REMOVED),
+    "no static auto-route paragraph rides the status message (it is documentation, not status data)",
+  )
+  assert.ok(message.endsWith(LOG_TAIL), "the diagnostics log's stat line closes the message")
+})
+
+// (1b) the identity email on the account head line: the budget event's
+// display identity (recorded plugin-side by the fetch wrapper) rides BESIDE
+// the account name; absent identity (an API-key account has no ID token)
+// keeps the name-only shape and a failed usage read renders no email - the
+// identity name never renders, nothing is invented.
+test("the account head line carries the identity email when the usage record has one; absent or unreadable keeps the name-only shape", async () => {
+  const withEmail = buildStatusMessage(
+    await collectStatus(
+      deps({
+        usage: () => ({
+          percentRemaining: 80.25,
+          remaining: 240.578356304,
+          identity: { email: "anchor@example.invalid", name: "Anchor Green" },
+          fetchedAt: NOW - 60_000,
+        }),
+      }),
+    ),
+  )
+  assert.ok(
+    withEmail.includes('Account "Mistral Vibe" (mistral-vibe) [anchor@example.invalid]: connected'),
+    `the head line carries the recorded identity email beside the account name, got:\n${withEmail}`,
+  )
+  assert.ok(!withEmail.includes("Anchor Green"), "the identity NAME never renders (the email is the identity line)")
+  const withoutIdentity = buildStatusMessage(await collectStatus(deps({ usage: () => ({ percentRemaining: 80.25 }) })))
+  assert.ok(
+    withoutIdentity.includes('Account "Mistral Vibe" (mistral-vibe): connected'),
+    "an account without an identity keeps the exact name-only head line",
+  )
+  assert.ok(!withoutIdentity.includes("@"), "no email is invented without a recorded identity")
+  const failedRead = buildStatusMessage(
+    await collectStatus(
+      deps({
+        usage: () => {
+          throw new Error("usage store exploded")
+        },
+      }),
+    ),
+  )
+  assert.ok(
+    failedRead.includes('Account "Mistral Vibe" (mistral-vibe): connected'),
+    "a failed usage read renders the name-only head line (its real cause renders in the budget line)",
+  )
 })
 
 // (2) budget lines
@@ -368,7 +422,7 @@ test("the budget windows segment: per-window usage and resets render with verbat
   )
   assert.ok(
     windows.includes(
-      "  Budget: 256.02 USD remaining, resets in 52h 0m; windows: month 14.66% used (resets in 52h 0m), week 61.20% used (resets in 5h 12m); 1 failed fetches so far",
+      "  Budget: 256.02 USD remaining, resets in 2d 4h; windows: month 14.66% used (resets in 2d 4h), week 61.20% used (resets in 5h 12m); 1 failed fetches so far",
     ),
     `the windows segment renders after the reset and before the failure count, names verbatim, got:\n${windows}`,
   )
@@ -417,6 +471,144 @@ test("the budget windows segment: per-window usage and resets render with verbat
     ),
   )
   assert.ok(!emptyWindows.includes("windows:"), "an empty windows array renders no windows segment")
+})
+
+// (3d) the windows dedup: the payload's top-level figures commonly mirror the
+// month window (identical usage_percentage and reset instant), and a mirroring
+// window adds no information - the top-level budget already rendered those
+// figures once. Only windows that add information render; the top-level budget
+// ALWAYS renders.
+test("the budget windows segment drops a window mirroring the top-level figures; a distinct window still renders", async () => {
+  const RESET = NOW + 709 * 3600 * 1000 + 28 * 60 * 1000
+  const figures = { percentRemaining: 80.25, remaining: 240.578356304, resetAt: RESET, fetchedAt: NOW - 60_000 }
+  const mirror = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({
+            budget: {
+              remaining: 240.578356304,
+              fetchedAt: NOW - 60_000,
+              resetAt: RESET,
+              windows: [{ name: "month", amount: 300, usage_percentage: 19.75, resets_at: RESET }],
+            },
+          }),
+        usage: () => figures,
+      }),
+    ),
+  )
+  assert.ok(
+    mirror.includes("  Budget: 240.578356304 remaining (currency not recorded), resets in"),
+    `the top-level budget always renders its figures, got:\n${mirror}`,
+  )
+  assert.ok(
+    !mirror.includes("windows:") && !mirror.includes("% used"),
+    "a window mirroring the top-level figures renders nowhere (the figures appear once, never twice)",
+  )
+  const withDistinct = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({
+            budget: {
+              remaining: 240.578356304,
+              fetchedAt: NOW - 60_000,
+              resetAt: RESET,
+              windows: [
+                { name: "month", amount: 300, usage_percentage: 19.75, resets_at: RESET },
+                { name: "week", amount: 100, usage_percentage: 61.2, resets_at: NOW + 5 * 3600 * 1000 },
+              ],
+            },
+          }),
+        usage: () => figures,
+      }),
+    ),
+  )
+  assert.ok(
+    withDistinct.includes("  Budget: 240.578356304 remaining (currency not recorded), resets in"),
+    "the top-level budget always renders its figures",
+  )
+  assert.ok(
+    withDistinct.includes("; windows: week 61.20% used (resets in 5h 0m)"),
+    `the mirroring month drops while the distinct week window renders, got:\n${withDistinct}`,
+  )
+  assert.ok(!withDistinct.includes("month 19.75% used"), "the mirroring month window never renders")
+})
+
+// (3e) the reset duration's days form: a delta above 24 hours renders days
+// plus hours (the minutes drop when days render); within 24 hours the exact
+// hours+minutes form stays. Applies to every reset duration in the status
+// (the Budget line's resets-in and the windows segment).
+test("reset durations above 24 hours render days plus hours; within 24 hours the hours+minutes form stays", async () => {
+  const days = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({
+            budget: {
+              remaining: 256.02,
+              fetchedAt: NOW - 60_000,
+              resetAt: NOW + (14 * 24 + 12) * 3600 * 1000 + 58 * 60 * 1000,
+              currency: "USD",
+              windows: [
+                {
+                  name: "week",
+                  amount: 100,
+                  usage_percentage: 61.2,
+                  resets_at: NOW + (2 * 24 + 11) * 3600 * 1000 + 58 * 60 * 1000,
+                },
+              ],
+            },
+          }),
+      }),
+    ),
+  )
+  assert.ok(
+    days.includes("  Budget: 256.02 USD remaining, resets in 14d 12h"),
+    `a 348h 58m delta renders as 14d 12h (days first, remainder hours, minutes dropped), got:\n${days}`,
+  )
+  assert.ok(
+    days.includes("week 61.20% used (resets in 2d 11h)"),
+    "the windows segment renders the same days+hours form above 24 hours",
+  )
+  const within = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({
+            budget: {
+              remaining: 12.5,
+              fetchedAt: NOW - 60_000,
+              resetAt: NOW + (19 * 3600 + 3 * 60) * 1000,
+              currency: "EUR",
+            },
+          }),
+      }),
+    ),
+  )
+  assert.ok(
+    within.includes("  Budget: 12.5 EUR remaining, resets in 19h 3m"),
+    "a 19h 3m delta keeps the hours+minutes form",
+  )
+  const exactDay = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({
+            budget: {
+              remaining: 12.5,
+              fetchedAt: NOW - 60_000,
+              resetAt: NOW + 24 * 3600 * 1000,
+              currency: "EUR",
+            },
+          }),
+      }),
+    ),
+  )
+  assert.ok(
+    exactDay.includes("  Budget: 12.5 EUR remaining, resets in 24h 0m"),
+    "exactly 24 hours is not ABOVE 24 hours: the hours+minutes form stays",
+  )
 })
 
 // (4) catalog source lines
@@ -493,6 +685,7 @@ test("the health sections follow the runtime line in the fixed probe order, ever
     "Accounts:",
     "Catalog sources:",
     "Runtime: interpreter C:/runtime/Scripts/python.exe",
+    "Paths (the dynamic ones",
     "Version gate:",
     `mistral-vibe version: ${PIN} (compatible with the pinned ${GATE} gate)`,
     "Credential stores (existence and JSON readability only - the content is never read or shown):",
@@ -503,7 +696,6 @@ test("the health sections follow the runtime line in the fixed probe order, ever
     "Mistral Vibe (mistral-vibe): probe ok: catalog cache, 2/3 models authenticated",
     "Diagnostics log (stat only - the content is never read):",
     `${LOG_POINTERS.path}: present, 1234 bytes (cap 100000 bytes, rotations .1/.2/.3 with the oldest dropped)`,
-    FOOTER_STATUS,
   ]
   let position = -1
   for (const needle of order) {
@@ -511,6 +703,67 @@ test("the health sections follow the runtime line in the fixed probe order, ever
     assert.ok(next > position, `"${needle}" must follow the previous section, got:\n${message}`)
     position = next
   }
+  // The diagnostics log's stat line is the LAST line: the static auto-route
+  // paragraph never follows it (removed as documentation, not status data).
+  assert.ok(!message.includes(FOOTER_REMOVED), "no static auto-route paragraph rides the status message")
+  assert.ok(message.endsWith(LOG_TAIL), "the diagnostics log's stat line closes the message")
+})
+
+// (5c) the Paths section: the consolidated view of the DYNAMIC paths (the
+// ones that move with the machine, the install and the account set),
+// replacing the removed static auto-route paragraph - the interpreter, the
+// managed runtime, each account's credential store and per-account session
+// home, and the diagnostics log pointer. Only dynamic paths: never static
+// documentation text.
+test("the Paths section renders the dynamic paths: interpreter, managed runtime, per-account stores and session homes, the diagnostics log", async () => {
+  const data = await collectStatus(
+    deps({ accounts: async () => [namedAccount("Mistral Vibe", "mistral-vibe"), namedAccount("Alpha", "alpha")] }),
+  )
+  const message = buildStatusMessage(data)
+  assert.ok(
+    message.includes(
+      "Paths (the dynamic ones - they move with the machine, the install and the account set):\n" +
+        "  interpreter: C:/runtime/Scripts/python.exe\n" +
+        `  managed runtime: C:/managed/${PIN}/Scripts/python.exe\n` +
+        "  Mistral Vibe (mistral-vibe): credential store C:/vibe/file_keyring.mistral-vibe.json, " +
+        `session home ${join(homedir(), ".vibe", "accounts", "mistral-vibe")}\n` +
+        `  Alpha (mistral-vibe-alpha): credential store C:/vibe/file_keyring.alpha.json, ` +
+        `session home ${join(homedir(), ".vibe", "accounts", "alpha")}\n` +
+        `  diagnostics log: ${LOG_POINTERS.path}`,
+    ),
+    `the Paths section consolidates every dynamic path, one line each, got:\n${message}`,
+  )
+  // The failure and absence variants render their real causes (never masked)
+  // and honest absence, mirroring the Runtime line's discipline.
+  const failedInterpreter = buildStatusMessage(
+    await collectStatus(
+      deps({
+        accounts: async () => [namedAccount("Mistral Vibe", "mistral-vibe")],
+        python: async () => {
+          throw new Error("no python anywhere")
+        },
+        managed: () => undefined,
+      }),
+    ),
+  )
+  assert.ok(
+    failedInterpreter.includes("  interpreter: unknown (real cause: no python anywhere)"),
+    "an unresolvable interpreter renders its real cause in the Paths section",
+  )
+  assert.ok(failedInterpreter.includes("  managed runtime: absent"), "no managed runtime renders absent")
+  const failedAccounts = buildStatusMessage(
+    await collectStatus(
+      deps({
+        accounts: async () => {
+          throw new Error("accounts exploded")
+        },
+      }),
+    ),
+  )
+  assert.ok(
+    failedAccounts.includes("  accounts: unavailable (real cause: accounts exploded)"),
+    "a failed accounts read renders its real cause in the Paths section",
+  )
 })
 
 // (6) the refresh summary
@@ -647,7 +900,11 @@ test("never-mask: a string throw, a parse failure, a missing catalog and a price
     ),
   )
   assert.ok(stringThrow.includes("connection status unavailable (real cause: plain string failure)"))
-  assert.ok(stringThrow.endsWith(FOOTER_STATUS), "the failure never truncates the message")
+  assert.ok(
+    !stringThrow.includes(FOOTER_REMOVED),
+    "the static auto-route paragraph is gone (removed as documentation, not status data)",
+  )
+  assert.ok(stringThrow.endsWith(LOG_TAIL), "the failure never truncates the message")
   const parseFail = buildStatusMessage(await collectStatus(deps({ catalog: async () => ({ nonsense: true }) })))
   assert.ok(parseFail.includes("  Models: unknown (real cause: the stored catalog did not parse: "))
   const noCatalog = buildStatusMessage(await collectStatus(deps({ catalog: async () => undefined })))
@@ -693,7 +950,11 @@ test("an accounts-read failure and an empty account list render honestly in the 
   assert.ok(failed.startsWith(HEADER_STATUS), "the message is still assembled around the failure")
   assert.ok(failed.includes("Accounts: unavailable (real cause: accounts exploded)"))
   assert.ok(failed.includes("Catalog sources: unavailable (real cause: accounts exploded)"))
-  assert.ok(failed.endsWith(FOOTER_STATUS))
+  assert.ok(failed.endsWith(LOG_TAIL), "the failure never truncates the message")
+  assert.ok(
+    !failed.includes(FOOTER_REMOVED),
+    "the static auto-route paragraph is gone (removed as documentation, not status data)",
+  )
   const empty = buildStatusMessage(await collectStatus(deps({ accounts: async () => [] })))
   assert.ok(
     empty.includes("Accounts: 0 accounts configured - add one with /opencode-mistral-vibe:accounts add <name>"),
