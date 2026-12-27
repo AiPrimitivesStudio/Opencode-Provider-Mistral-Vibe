@@ -26,7 +26,7 @@ const MANAGED = `C:/managed/${PIN}/Scripts/python.exe`
 const TEST_PYTHON = "C:/runtime/Scripts/python.exe"
 
 const HEADER =
-  "opencode-mistral-vibe status: the snapshot sections below read only the plugin's in-memory state; the health sections run the zero-spend probes (never a completion) - nothing else was probed or fetched."
+  "opencode-mistral-vibe status: the command first runs the same budget refresh and usage-snapshot publish the refresh command runs (a zero-completion plan read, never a completion), then renders the snapshot sections from the plugin's in-memory state; the health sections run the zero-spend probes."
 
 // The real probeVersion default resolves through runtime.ts's cache, seeded
 // here (the existing _setProbedVersion seam path) so no test spawns a probe.

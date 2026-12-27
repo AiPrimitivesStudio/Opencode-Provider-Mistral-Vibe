@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import { readFile, stat } from "node:fs/promises"
 import type { Account, ResolvedConfig } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
+import { accountHome } from "@aiprimitivesstudio/mistral-vibe-runtime/config"
 import {
   autoState as readAutoState,
   type AutoAccountState,
@@ -13,7 +14,7 @@ import {
   probeVersion as runtimeProbeVersion,
 } from "@aiprimitivesstudio/mistral-vibe-runtime/runtime"
 import { priceTable, resolvePrice, type ApiPrice } from "./prices.js"
-import { usageRecord, type UsageAccountRecord } from "./usage.js"
+import { distinctWindows, usageRecord, type UsageAccountRecord } from "./usage.js"
 import { Catalog, type Catalog as CatalogType } from "@aiprimitivesstudio/mistral-vibe-runtime/protocol"
 import { LOG_POINTERS, type Field } from "./report.js"
 
@@ -55,10 +56,14 @@ export interface CatalogState {
 export interface StatusAccount {
   name: string
   id: string
+  /** The account's own credential store path (account.credentials; the Paths section renders it). */
+  credentialsPath: string
+  /** The account's per-account session home (the 4.1.1 layout, derived from the namespace). */
+  sessionHome: string
   connected: Field<boolean>
   catalog: Field<CatalogState>
   auto: Field<Readonly<AutoAccountState>>
-  /** The plugin-local usage record (its lastError survives successful fetches). */
+  /** The plugin-local usage record (its lastError survives successful fetches; its identity email rides the head line). */
   usage: Field<Readonly<UsageAccountRecord> | undefined>
 }
 
@@ -375,13 +380,12 @@ const catalogStateOf = (catalog: CatalogType): CatalogState => ({
 })
 
 const HEADER =
-  "opencode-mistral-vibe status: the snapshot sections below read only the plugin's in-memory state; the health sections run the zero-spend probes (never a completion) - nothing else was probed or fetched."
+  "opencode-mistral-vibe status: the command first runs the same budget refresh and usage-snapshot publish the refresh command runs (a zero-completion plan read, never a completion), then renders the snapshot sections from the plugin's in-memory state; the health sections run the zero-spend probes."
 const REFRESH_HEADER =
   "opencode-mistral-vibe refresh: the refresh ran on demand; the summary below is the state after it."
 const MODELS_HEADER =
   "opencode-mistral-vibe models: the per-account lists below come from the plugin's in-memory catalogs."
-const FOOTER =
-  "The auto route (the auto/ model namespace inside the single mistral-vibe provider, present with 2+ accounts) reads exactly these inputs - connection, authenticated models, budget, usage limits, 429 cooldowns - to pick the account that serves each request."
+const PATHS_HEADER = "Paths (the dynamic ones - they move with the machine, the install and the account set):"
 const MODELS_FOOTER =
   "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const NO_PRICE = "no price entry yet (a blank cost in OpenCode means the same - never free usage)"
@@ -399,6 +403,8 @@ export async function collectStatus(deps: StatusDeps = {}): Promise<StatusData> 
           accounts.value.map(async (account) => ({
             name: account.name,
             id: account.id,
+            credentialsPath: account.credentials,
+            sessionHome: accountHome(account.namespace),
             connected: await captureAsync(async () => (await merged.connection(account.id)) !== undefined),
             catalog: await readCatalogState(merged.catalog, account.id),
             auto: capture(() => merged.autoState(account.id)),
@@ -479,6 +485,10 @@ export async function collectStatus(deps: StatusDeps = {}): Promise<StatusData> 
 const formatDuration = (ms: number): string => {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000))
   const hours = Math.floor(totalSeconds / 3600)
+  // Above 24 hours the duration renders days plus hours (the minutes drop
+  // when days render: 348h 58m -> 14d 12h); within 24 hours the exact
+  // hours+minutes form stays.
+  if (hours > 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
   if (hours > 0) return `${hours}h ${minutes}m`
@@ -520,13 +530,22 @@ const renderBudget = (
         : `${budget.remaining} remaining (currency not recorded)`
     const reset =
       budget.resetAt !== undefined && budget.resetAt > now ? `, resets in ${formatDuration(budget.resetAt - now)}` : ""
-    // The payload's per-window figures (the windows array), names verbatim
-    // from the payload - never interpreted, never switched on: only windows
-    // with a future reset render their resets-in, nothing is invented.
+    // The windows segment renders ONLY windows that add information beyond
+    // the top-level budget: the payload's top-level figures commonly mirror
+    // one window (the month repeating the top-level usage_percentage and
+    // reset instant), which the base and reset clauses already rendered
+    // once - a proven mirror is dropped, distinct windows render. The
+    // top-level comparison figures are the budget's own reset instant and
+    // the usage percentage recovered from the plugin-local usage record's
+    // percentRemaining (the runtime store never keeps the percent); without
+    // them nothing can be proven a mirror, so every window renders.
+    const distinct = distinctWindows(budget.windows ?? [], {
+      ...(usage.ok &&
+        usage.value?.percentRemaining !== undefined && { usagePercentage: 100 - usage.value.percentRemaining }),
+      ...(budget.resetAt !== undefined && budget.resetAt > 0 && { resetAt: budget.resetAt }),
+    })
     const windows =
-      budget.windows !== undefined && budget.windows.length > 0
-        ? `; windows: ${budget.windows.map((window) => renderBudgetWindow(window, now)).join(", ")}`
-        : ""
+      distinct.length > 0 ? `; windows: ${distinct.map((window) => renderBudgetWindow(window, now)).join(", ")}` : ""
     const failures =
       state.budgetFailures > 0 ? `; ${state.budgetFailures} failed fetches so far${renderLastFailure(usage)}` : ""
     return `${base}${reset}${windows}${failures}`
@@ -584,8 +603,17 @@ const renderStatusAccount = (account: StatusAccount, now: number): string[] => {
       ? "connected"
       : "not connected"
     : `connection status unavailable (real cause: ${account.connected.cause})`
+  // The session's display identity email rides BESIDE the account name when
+  // the usage record carries one (the budget event's identity claim; absent
+  // for API-key credentials); without it the account name alone is the honest
+  // label - the identity name never renders, nothing is invented.
+  const email = account.usage.ok ? account.usage.value?.identity?.email : undefined
+  const head =
+    `Account "${account.name}" (${account.id})` +
+    (email !== undefined && email !== "" ? ` [${email}]` : "") +
+    `: ${state}`
   return [
-    `Account "${account.name}" (${account.id}): ${state}`,
+    head,
     `  Models: ${renderModelsCount(account.catalog)}`,
     `  Budget: ${renderBudget(account.auto, account.usage, now)}`,
     `  Usage limit: ${renderUsageLimit(account.auto, now)}`,
@@ -609,6 +637,35 @@ const renderRuntime = (runtime: StatusRuntime): string => {
       : "managed runtime: absent"
     : `managed runtime: unknown (real cause: ${runtime.managed.cause})`
   return `Runtime: ${python}, pinned mistral-vibe ${REQUIRED_VIBE_VERSION}, ${managed}`
+}
+
+/**
+ * The Paths section: the consolidated view of the DYNAMIC paths - the ones
+ * that move with the machine, the install and the account set (the resolved
+ * interpreter, the managed runtime, each account's credential store and
+ * per-account session home, the diagnostics log pointer). This replaces the
+ * static auto-route paragraph the message used to close with: only dynamic
+ * data rides the status, never documentation text. The interpreter's
+ * resolution state stays in the Runtime line; this section is the
+ * copy-pasteable path index, and every read failure renders its real cause.
+ */
+const renderPaths = (data: StatusData): string[] => {
+  const interpreter = data.runtime.python.ok
+    ? `  interpreter: ${data.runtime.python.value}`
+    : `  interpreter: unknown (real cause: ${data.runtime.python.cause})`
+  const managed = data.runtime.managed.ok
+    ? data.runtime.managed.value
+      ? `  managed runtime: ${data.runtime.managed.value}`
+      : "  managed runtime: absent"
+    : `  managed runtime: unknown (real cause: ${data.runtime.managed.cause})`
+  const accounts = data.accounts.ok
+    ? data.accounts.value.map(
+        (account) =>
+          `  ${account.name} (${account.id}): credential store ${account.credentialsPath}, ` +
+          `session home ${account.sessionHome}`,
+      )
+    : [`  accounts: unavailable (real cause: ${data.accounts.cause})`]
+  return [PATHS_HEADER, interpreter, managed, ...accounts, `  diagnostics log: ${LOG_POINTERS.path}`]
 }
 
 // --- the health sections (the doctor command's five probes, merged into the
@@ -684,6 +741,10 @@ export function buildStatusMessage(data: StatusData): string {
   lines.push("")
   lines.push(renderRuntime(data.runtime))
   lines.push("")
+  // The Paths section replaces the static auto-route paragraph: the dynamic,
+  // machine- and account-specific paths (never documentation text).
+  lines.push(...renderPaths(data))
+  lines.push("")
   lines.push("Version gate:", renderVersionGate(data.version))
   lines.push("")
   lines.push(
@@ -710,8 +771,6 @@ export function buildStatusMessage(data: StatusData): string {
   )
   lines.push("")
   lines.push("Diagnostics log (stat only - the content is never read):", renderLog(data.log))
-  lines.push("")
-  lines.push(FOOTER)
   return lines.join("\n")
 }
 

@@ -919,6 +919,18 @@ export default Plugin.define({
         execute: async (input) => {
           const steer = (text: string) =>
             ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+          try {
+            // The SAME refresh-then-publish the refresh command and the
+            // 5-minute cadence run, BEFORE the snapshot: the status reads
+            // genuinely fresh figures and the TUI's sidebar receives the
+            // updated push (running status leaves the sidebar current).
+            // Zero-spend discipline holds: this is the budget GET the
+            // cadence runs, never a completion; a failure logs its real
+            // cause and the snapshot still renders the recorded state.
+            await refreshAndPublish()
+          } catch (error) {
+            console.error("Mistral Vibe status refresh failed", error instanceof Error ? error.message : String(error))
+          }
           let message: string
           try {
             message = buildStatusMessage(
