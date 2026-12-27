@@ -183,10 +183,11 @@ test("setup pulls the snapshot once and the seeded state renders honest pending 
   let lines = renderedLines(sidebar.render({ sessionID: "s1" }))
   assert.deepEqual(
     lines.map((line) => line.text),
-    ["beta: budget pending"],
-    "the seeded initial state renders the all-pending line before the pull resolves",
+    ["beta", "budget pending"],
+    "the seeded initial state renders the two-line pending shape before the pull resolves",
   )
-  assert.equal(lines[0].fg, FAKE_THEME.text.muted, "the pending line uses the dim token")
+  assert.equal(lines[0].fg, FAKE_THEME.text.muted, "the pending identity line uses the dim token")
+  assert.equal(lines[1].fg, FAKE_THEME.text.muted, "the pending figures line uses the dim token")
   const payload = figuresSnapshot()
   pull.resolve(payload)
   await flush()
@@ -194,10 +195,11 @@ test("setup pulls the snapshot once and the seeded state renders honest pending 
   lines = renderedLines(sidebar.render({ sessionID: "s1" }))
   assert.deepEqual(
     lines.map((line) => line.text),
-    ["beta: 73.00% left, 6d, €12.50 left"],
-    "the re-render shows the pulled figures (two-decimal percent, currency symbol)",
+    ["beta", "73.00%, 6d, €12.50 left"],
+    "the re-render shows the pulled figures (identity line, then figures with left once)",
   )
-  assert.equal(lines[0].fg, FAKE_THEME.text.base, "the figure line uses the base text token")
+  assert.equal(lines[0].fg, FAKE_THEME.text.base, "the identity line uses the base text token")
+  assert.equal(lines[1].fg, FAKE_THEME.text.base, "the figures line uses the base text token")
 })
 
 // Test 18, the reactive pin: invoking the recorded updated handler with a fresh
@@ -232,8 +234,8 @@ test("the updated push mutates the store and the re-rendered descriptors show th
   assert.equal(store().generatedAt, 1_700_000_000_003, "the push mutated the memory store")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta: 42.00% left, 2d, €5.25 left"],
-    "the re-rendered sidebar shows the pushed figures",
+    ["beta", "42.00%, 2d, €5.25 left"],
+    "the re-rendered sidebar shows the pushed figures (two lines per account)",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
@@ -263,8 +265,12 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
   )
   assert.equal(lines[0].fg, FAKE_THEME.text.feedback.error.base, "the unavailable line uses the error token")
   assert.ok(
-    lines.some((line) => line.text === "beta: budget pending"),
-    "the account lines still render below the pull error",
+    lines.some((line) => line.text === "beta"),
+    "the account identity lines still render below the pull error",
+  )
+  assert.ok(
+    lines.some((line) => line.text === "budget pending"),
+    "the account figures lines still render below the pull error",
   )
   const handler = eventHandlers.get("updated")
   assert.ok(handler, "setup subscribed to the updated event")
@@ -286,18 +292,20 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
     },
   })
   lines = renderedLines(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
-  assert.equal(
-    lines[0].text,
-    "beta: limited - You have used up your included weekly usage allowance (status 402)",
-    "the usage-limited line carries the API's verbatim sentence plus status",
-  )
-  assert.equal(lines[0].fg, FAKE_THEME.text.feedback.error.base, "the limited line uses the error token")
+  assert.equal(lines[0].text, "beta", "the limited account's identity line renders first")
   assert.equal(
     lines[1].text,
-    "alpha: budget failed - bridge crashed mid-fetch (status 500)",
+    "limited - You have used up your included weekly usage allowance (status 402)",
+    "the usage-limited figures line carries the API's verbatim sentence plus status",
+  )
+  assert.equal(lines[1].fg, FAKE_THEME.text.feedback.error.base, "the limited line uses the error token")
+  assert.equal(lines[2].text, "alpha", "the failed account's identity line follows")
+  assert.equal(
+    lines[3].text,
+    "budget failed - bridge crashed mid-fetch (status 500)",
     "the failed fetch carries its real cause plus status",
   )
-  assert.equal(lines[1].fg, FAKE_THEME.text.feedback.error.base, "the failed line uses the error token")
+  assert.equal(lines[3].fg, FAKE_THEME.text.feedback.error.base, "the failed line uses the error token")
   assert.equal(
     lines.some((line) => line.text.startsWith("Mistral Vibe usage unavailable")),
     false,
@@ -385,12 +393,18 @@ test("under auto the sidebar block renders the per-currency aggregate lines with
   registerUsageSurfaces(context)
   await flush()
   const lines = texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
-  assert.equal(
-    lines[lines.length - 1],
-    "auto: €12.50 left, 6d, across 2 accounts (limited: alpha)",
-    "the aggregate names its currency, counts its accounts and names the limited one (no percent without allowance figures)",
+  assert.deepEqual(
+    lines,
+    [
+      "beta",
+      "73.00%, 6d, €12.50 left",
+      "alpha",
+      "limited - You have used up your included weekly usage allowance (status 402)",
+      "auto, 2 accounts (limited: alpha)",
+      "6d, €12.50 left",
+    ],
+    "the per-account two lines render (the limited account's own honest state included), then the aggregate's two lines: the auto identity line naming its count and the limited account, then the figures line (no percent without allowance figures)",
   )
-  assert.ok(lines.includes("beta: 73.00% left, 6d, €12.50 left"), "the per-account lines render too")
 })
 
 // Test 22, the days pin: the rendered days figure derives from resetAt against
@@ -419,8 +433,8 @@ test("the days figure derives from resetAt against the render-time clock (the pu
   assert.equal(expected, "6d")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    [`beta: 73.00% left, ${expected}, €12.50 left`],
-    "the rendered line carries the label the pure function yields for the render-time clock",
+    ["beta", `73.00%, ${expected}, €12.50 left`],
+    "the rendered figures line carries the label the pure function yields for the render-time clock",
   )
 })
 
@@ -448,13 +462,13 @@ test("the sidebar line composes the account name and the identity email, and the
   await flush()
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta fixture@example.invalid: 73.00% left, 6d, €12.50 left"],
-    "the sidebar's per-account line composes the account name and the real account identity (the email rides beside the name)",
+    ["beta fixture@example.invalid", "73.00%, 6d, €12.50 left"],
+    "the sidebar's identity line composes the account name and the real account identity (the email rides beside the name), the figures line below",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
     ["beta: 73.00% left, 6d"],
-    "the footer status line keeps the ACCOUNT NAME (the identity never renders there)",
+    "the footer status line keeps the ACCOUNT NAME and its one-line shape (the identity never renders there)",
   )
   // Without an identity (an API-key account has no ID token) the sidebar
   // falls back to the account name; the footer is unchanged either way.
@@ -470,7 +484,7 @@ test("the sidebar line composes the account name and the identity email, and the
   await flush()
   assert.deepEqual(
     texts(byAppend(plainClaims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta: 73.00% left, €12.50 left"],
+    ["beta", "73.00%, €12.50 left"],
     "without an identity the sidebar shows the account name (the honest fallback)",
   )
   // A name-only identity never renders the ID token's name: without an email
@@ -488,7 +502,7 @@ test("the sidebar line composes the account name and the identity email, and the
   await flush()
   assert.deepEqual(
     texts(byAppend(namedClaims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta: 73.00% left"],
+    ["beta", "73.00% left"],
     "a name-only identity falls back to the account name (the name never renders as the label)",
   )
 })
@@ -527,15 +541,22 @@ test("under auto the aggregate lines carry the aggregated percent and the closes
   // The combined used is 250 (of 500) + 30 (of 120) = 280 over the combined
   // allowance 620 = 45.16% used, and the closest renewal is the alpha
   // account's (2d out).
-  assert.equal(
-    lines[lines.length - 1],
-    "auto: €340.00 left, 45.16% used, 2d, across 2 accounts",
-    "the sidebar aggregate carries the symbol-prefixed sum, the aggregated percent and the closest days",
+  assert.deepEqual(
+    lines,
+    [
+      "beta",
+      "50.00%, 6d, €250.00 left",
+      "alpha",
+      "25.00%, 2d, €90.00 left",
+      "auto, 2 accounts",
+      "45.16% used, 2d, €340.00 left",
+    ],
+    "the sidebar renders the per-account two lines, then the aggregate's identity line and its figures line (the aggregated percent and the closest days)",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
     ["auto: €340.00 left, 45.16% used, 2d"],
-    "the footer's auto line carries the same aggregate figures in its leaner shape",
+    "the footer's auto line carries the same aggregate figures in its leaner one-line shape",
   )
 })
 
@@ -564,8 +585,8 @@ test("empty options still claim the surfaces when the server's snapshot carries 
   assert.equal(store().generatedAt, payload.generatedAt, "the snapshot's generation time rides along")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta: 73.00% left, 6d, €12.50 left"],
-    "the surfaces render the snapshot's figures (two-decimal percent, currency symbol)",
+    ["beta", "73.00%, 6d, €12.50 left"],
+    "the surfaces render the snapshot's figures (two lines per account: identity, then figures)",
   )
   for (const cleanup of cleanups) cleanup()
   assert.equal(unregisterCalls.length, 3, "every claim's unregister runs")
