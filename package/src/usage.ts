@@ -492,42 +492,50 @@ const sidebarLabel = (account: UsageAccount): string =>
   account.identity?.email !== undefined ? `${account.name} ${account.identity.email}` : account.name
 
 /**
- * The per-account sidebar line, in preference order, every state honest and
- * inline: usage-limited (the API's verbatim sentence plus status), fetch
- * failed (the real cause), pending, then the figures (the two-decimal
- * percent, the days label, and the secondary remaining figure with its
- * currency symbol when remaining and currency exist).
+ * The per-account sidebar block's TWO lines (the user's sidebar layout): line
+ * 1 the identity alone (the ACCOUNT NAME plus the session's real identity email
+ * when the ID token carries one, "name email"; the account name alone the
+ * honest fallback without one - the ID token's name claim never renders), line
+ * 2 the state or figures. Every state is honest and inline: usage-limited
+ * (the API's verbatim sentence plus status), fetch failed (the real cause),
+ * pending, then the figures - the two-decimal percent, the days label, and
+ * the remaining figure with its currency - with the word "left" EXACTLY ONCE
+ * at the end, never repeated per figure. The footer status line keeps the
+ * ACCOUNT NAME and its one-line shape by design.
  */
-export function sidebarAccountLine(account: UsageAccount, now: number): string {
+export function sidebarAccountLine(account: UsageAccount, now: number): readonly [string, string] {
   const label = sidebarLabel(account)
   if (account.usageLimited !== undefined)
-    return `${label}: limited - ${account.usageLimited.message}${causeSuffix(account.usageLimited.status)}`
+    return [label, `limited - ${account.usageLimited.message}${causeSuffix(account.usageLimited.status)}`]
   if (account.error !== undefined)
-    return `${label}: budget failed - ${account.error.message}${causeSuffix(account.error.status)}`
-  if (account.percentRemaining === undefined) return `${label}: budget pending`
-  const parts = [`${label}: ${percentLabel(account.percentRemaining)}% left`]
+    return [label, `budget failed - ${account.error.message}${causeSuffix(account.error.status)}`]
+  if (account.percentRemaining === undefined) return [label, "budget pending"]
+  const parts = [`${percentLabel(account.percentRemaining)}%`]
   const label2 = daysLabel(account.resetAt, now)
   if (label2 !== "") parts.push(label2)
   if (account.remaining !== undefined && account.currency !== undefined)
-    parts.push(`${moneyLabel(account.remaining, account.currency)} left`)
-  return parts.join(", ")
+    parts.push(moneyLabel(account.remaining, account.currency))
+  return [label, `${parts.join(", ")} left`]
 }
 
 /**
- * The auto aggregate line: the symbol-prefixed summed remaining, the
- * aggregated percent usage (the combined used over the combined allowance,
- * two decimals; omitted when underivable), the closest renewal's days label
- * (omitted when no renewal is known), the account count, and the named
- * limited accounts.
+ * The auto aggregate block's TWO lines, the same two-line shape as the
+ * accounts': line 1 the aggregate identity - "auto" plus the account count,
+ * with the named limited accounts beside it - line 2 the aggregated figures
+ * in the accounts' figures-line shape: the aggregated percent usage (the
+ * combined used over the combined allowance, two decimals, its honest "used"
+ * qualifier kept; omitted when underivable), the closest renewal's days label
+ * (omitted when no renewal is known), then the symbol-prefixed summed
+ * remaining - "left" exactly once at the end.
  */
-export function aggregateLine(group: UsageAggregateGroup, now: number): string {
-  const parts = [`auto: ${moneyLabel(group.sum, group.currency)} left`]
+export function aggregateLine(group: UsageAggregateGroup, now: number): readonly [string, string] {
+  const limited = group.limited.length > 0 ? ` (limited: ${group.limited.join(", ")})` : ""
+  const parts: string[] = []
   if (group.percentUsed !== undefined) parts.push(`${percentLabel(group.percentUsed)}% used`)
   const label = daysLabel(group.closestResetAt, now)
   if (label !== "") parts.push(label)
-  parts.push(`across ${group.count} accounts`)
-  const limited = group.limited.length > 0 ? ` (limited: ${group.limited.join(", ")})` : ""
-  return parts.join(", ") + limited
+  parts.push(moneyLabel(group.sum, group.currency))
+  return [`auto, ${group.count} accounts${limited}`, `${parts.join(", ")} left`]
 }
 
 /**

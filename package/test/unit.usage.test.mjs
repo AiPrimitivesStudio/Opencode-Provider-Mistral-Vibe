@@ -528,17 +528,22 @@ test("seedSnapshot builds the all-pending snapshot the TUI seeds its memory stor
     { name: "Test", id: "mistral-vibe-test", namespace: "test" },
   ])
   assert.equal(seeded.generatedAt, 0, "the seed is a placeholder, never a real generation (the first pull replaces it)")
-  // Every seeded account renders as pending through the line renderer.
-  assert.equal(sidebarAccountLine(seeded.accounts[0], NOW), "Beta: budget pending")
+  // Every seeded account renders as pending through the line renderer (the
+  // sidebar in its two-line shape; the footer unchanged, one line).
+  assert.deepEqual(sidebarAccountLine(seeded.accounts[0], NOW), ["Beta", "budget pending"])
   assert.equal(statusLine(selectedUsage("beta/anything", seeded), seeded, NOW), "Beta: budget pending")
 })
 
-test("sidebarAccountLine composes the ACCOUNT NAME and the IDENTITY email as the label, renders the percent to two decimals and the currency symbols, and falls back to the account name alone", () => {
-  // The identity email rides BESIDE the account name as the line's label
-  // ("name email"), on every state - the email never replaces the name.
+test("sidebarAccountLine renders the TWO-LINE shape: the identity line alone, then the figures line with left exactly once at the end", () => {
+  // The user's sidebar layout (F8): line 1 is the identity alone (the ACCOUNT
+  // NAME plus the ID token's email), line 2 the state or figures - with the
+  // word "left" exactly once at the end of the figures line, never repeated
+  // per figure ("46.24%, 6d, $171.59 left", the pinned order percent, days,
+  // money).
   const identity = { email: "fixture@example.invalid", name: "Fixture Name" }
-  // A usage-limited account: the API's verbatim sentence plus its status.
-  assert.equal(
+  // A usage-limited account: the API's verbatim sentence plus its status rides
+  // line 2, the real cause inline, never masked.
+  assert.deepEqual(
     sidebarAccountLine(
       {
         name: "beta",
@@ -549,44 +554,43 @@ test("sidebarAccountLine composes the ACCOUNT NAME and the IDENTITY email as the
       },
       NOW,
     ),
-    "beta fixture@example.invalid: limited - Your subscribe plan is usage limited. (status 402)",
+    ["beta fixture@example.invalid", "limited - Your subscribe plan is usage limited. (status 402)"],
   )
   // A failed fetch: the real cause message, plus the HTTP status when present.
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine(
       { name: "beta", id: "mistral-vibe-beta", namespace: "beta", identity, error: { message: "boom", status: 403 } },
       NOW,
     ),
-    "beta fixture@example.invalid: budget failed - boom (status 403)",
+    ["beta fixture@example.invalid", "budget failed - boom (status 403)"],
   )
   // A pending account.
-  assert.equal(
-    sidebarAccountLine({ name: "beta", id: "mistral-vibe-beta", namespace: "beta", identity }, NOW),
-    "beta fixture@example.invalid: budget pending",
-  )
-  // A fetched account: the two-decimal percent, the days label, then the
-  // secondary remaining figure with its currency symbol.
+  assert.deepEqual(sidebarAccountLine({ name: "beta", id: "mistral-vibe-beta", namespace: "beta", identity }, NOW), [
+    "beta fixture@example.invalid",
+    "budget pending",
+  ])
+  // A fetched account: line 2 is percent, days, remaining - "left" once.
   const figures = { percentRemaining: 73, remaining: 250.5, currency: "EUR", identity }
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine(
       { name: "beta", id: "mistral-vibe-beta", namespace: "beta", ...figures, resetAt: NOW + 6 * DAY_MS },
       NOW,
     ),
-    "beta fixture@example.invalid: 73.00% left, 6d, €250.50 left",
+    ["beta fixture@example.invalid", "73.00%, 6d, €250.50 left"],
   )
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine(
       { name: "beta", id: "mistral-vibe-beta", namespace: "beta", ...figures, resetAt: NOW + 5 * HOUR_MS },
       NOW,
     ),
-    "beta fixture@example.invalid: 73.00% left, today, €250.50 left",
+    ["beta fixture@example.invalid", "73.00%, today, €250.50 left"],
   )
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine({ name: "beta", id: "mistral-vibe-beta", namespace: "beta", ...figures }, NOW),
-    "beta fixture@example.invalid: 73.00% left, €250.50 left",
+    ["beta fixture@example.invalid", "73.00%, €250.50 left"],
     "a payload without reset_at omits the days figure honestly",
   )
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine(
       {
         name: "beta",
@@ -598,13 +602,13 @@ test("sidebarAccountLine composes the ACCOUNT NAME and the IDENTITY email as the
       },
       NOW,
     ),
-    "beta fixture@example.invalid: 73.00% left, 6d",
+    ["beta fixture@example.invalid", "73.00%, 6d left"],
     "without remaining and currency there is no secondary figure",
   )
   // Without an identity (an API-key account has no ID token) the account name
   // is the honest fallback - and without a name claim either, the email alone
   // is the identity (the name never replaces it).
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine(
       {
         name: "beta",
@@ -615,20 +619,20 @@ test("sidebarAccountLine composes the ACCOUNT NAME and the IDENTITY email as the
       },
       NOW,
     ),
-    "beta: 73.00% left",
+    ["beta", "73.00% left"],
     "an identity without an email falls back to the account name (the name never renders as the label)",
   )
   const noIdentity = { percentRemaining: 73, remaining: 250.5, currency: "USD" }
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine(
       { name: "beta", id: "mistral-vibe-beta", namespace: "beta", ...noIdentity, resetAt: NOW + 6 * DAY_MS },
       NOW,
     ),
-    "beta: 73.00% left, 6d, $250.50 left",
+    ["beta", "73.00%, 6d, $250.50 left"],
     "no identity: the account name, the two-decimal percent and the dollar symbol",
   )
   // An unknown currency keeps its ISO code (the honest fallback).
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine(
       {
         name: "beta",
@@ -640,18 +644,18 @@ test("sidebarAccountLine composes the ACCOUNT NAME and the IDENTITY email as the
       },
       NOW,
     ),
-    "beta: 73.00% left, 250.50 CHF left",
+    ["beta", "73.00%, 250.50 CHF left"],
     "an unknown currency renders its ISO code, never a wrong symbol",
   )
   // The preference order: an error renders over stale figures, a limited state over an error.
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine(
       { name: "beta", id: "mistral-vibe-beta", namespace: "beta", percentRemaining: 73, error: { message: "boom" } },
       NOW,
     ),
-    "beta: budget failed - boom",
+    ["beta", "budget failed - boom"],
   )
-  assert.equal(
+  assert.deepEqual(
     sidebarAccountLine(
       {
         name: "beta",
@@ -662,19 +666,32 @@ test("sidebarAccountLine composes the ACCOUNT NAME and the IDENTITY email as the
       },
       NOW,
     ),
-    "beta: limited - limited (status 402)",
+    ["beta", "limited - limited (status 402)"],
   )
+  // The word "left" appears EXACTLY ONCE on the figures line, at the end -
+  // never repeated per figure.
+  const rendered = sidebarAccountLine(
+    { name: "beta", id: "mistral-vibe-beta", namespace: "beta", ...figures, resetAt: NOW + 6 * DAY_MS },
+    NOW,
+  )
+  assert.equal(rendered[1].split(" left").length - 1, 1, "the word left appears exactly once on the figures line")
 })
 
-test("aggregateLine renders the symbol-prefixed sum, the aggregated percent, the closest days, the account count and the named limited accounts", () => {
-  assert.equal(
+test("aggregateLine renders the TWO-LINE shape: the auto identity line with the account count, then the figures line in the accounts' shape", () => {
+  // The user's sidebar layout (F8): line 1 is "auto" plus the account count
+  // (the named limited accounts ride here, beside the count), line 2 the
+  // aggregated figures in the SAME shape as the accounts' figures line - the
+  // percent (its honest "used" qualifier kept: the aggregate derives the
+  // combined used over the combined allowance, never a remaining percent),
+  // the closest renewal's days, then the summed remaining - "left" once.
+  assert.deepEqual(
     aggregateLine(
       { currency: "EUR", sum: 250.5, limited: [], count: 2, percentUsed: 42.13, closestResetAt: NOW + 6 * DAY_MS },
       NOW,
     ),
-    "auto: €250.50 left, 42.13% used, 6d, across 2 accounts",
+    ["auto, 2 accounts", "42.13% used, 6d, €250.50 left"],
   )
-  assert.equal(
+  assert.deepEqual(
     aggregateLine(
       {
         currency: "EUR",
@@ -686,21 +703,31 @@ test("aggregateLine renders the symbol-prefixed sum, the aggregated percent, the
       },
       NOW,
     ),
-    "auto: €100.00 left, 75.00% used, today, across 3 accounts (limited: beta, test)",
+    ["auto, 3 accounts (limited: beta, test)", "75.00% used, today, €100.00 left"],
   )
-  // Without a derivable percent or renewal the line omits both honestly.
-  assert.equal(
+  // Without a derivable percent or renewal the figures line omits both honestly.
+  assert.deepEqual(
     aggregateLine({ currency: "CHF", sum: 7.5, limited: [], count: 1 }, NOW),
-    "auto: 7.50 CHF left, across 1 accounts",
+    ["auto, 1 accounts", "7.50 CHF left"],
     "an unknown currency keeps its ISO code and the underivable figures stay omitted",
   )
   // A past renewal renders no days figure (daysLabel's honest omission).
-  assert.equal(
+  assert.deepEqual(
     aggregateLine(
       { currency: "EUR", sum: 1, limited: [], count: 1, percentUsed: 90, closestResetAt: NOW - DAY_MS },
       NOW,
     ),
-    "auto: €1.00 left, 90.00% used, across 1 accounts",
+    ["auto, 1 accounts", "90.00% used, €1.00 left"],
+  )
+  // The word "left" appears EXACTLY ONCE on the figures line, at the end.
+  const rendered = aggregateLine(
+    { currency: "EUR", sum: 250.5, limited: [], count: 2, percentUsed: 42.13, closestResetAt: NOW + 6 * DAY_MS },
+    NOW,
+  )
+  assert.equal(
+    rendered[1].split(" left").length - 1,
+    1,
+    "the word left appears exactly once on the aggregate figures line",
   )
 })
 

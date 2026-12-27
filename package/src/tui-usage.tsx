@@ -67,7 +67,7 @@ function lineColor(account: UsageAccount, theme: ResolvedTheme) {
   return theme.text.base
 }
 
-/** The sidebar block: the pull-error line first, one line per account, then the auto aggregate lines (map and ternaries only). */
+/** The sidebar block: the pull-error line first, TWO lines per account (the identity line, then the figures line - the pure functions decide the split, this layer only wires), then the auto aggregate blocks in the same two-line shape (map and ternaries only). */
 function renderSidebarBlock(snapshot: UsageMemoryState, theme: ResolvedTheme): JSX.Element {
   const now = Date.now()
   return (
@@ -75,13 +75,13 @@ function renderSidebarBlock(snapshot: UsageMemoryState, theme: ResolvedTheme): J
       {snapshot.pullError !== undefined ? (
         <text fg={theme.text.feedback.error.base}>Mistral Vibe usage unavailable: {snapshot.pullError}</text>
       ) : null}
-      {snapshot.accounts.map((account) => (
-        <text fg={lineColor(account, theme)}>{sidebarAccountLine(account, now)}</text>
-      ))}
+      {snapshot.accounts.map((account) =>
+        sidebarAccountLine(account, now).map((line) => <text fg={lineColor(account, theme)}>{line}</text>),
+      )}
       {snapshot.auto
-        ? aggregateRemaining(snapshot.accounts).map((group) => (
-            <text fg={theme.text.base}>{aggregateLine(group, now)}</text>
-          ))
+        ? aggregateRemaining(snapshot.accounts).map((group) =>
+            aggregateLine(group, now).map((line) => <text fg={theme.text.base}>{line}</text>),
+          )
         : null}
     </box>
   )
