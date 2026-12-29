@@ -508,9 +508,10 @@ test("the sidebar line composes the account name and the identity email, and the
 })
 
 // Test 24, the aggregate pin: under auto the sidebar aggregate line and the
-// footer's auto line both carry the aggregated percent (the combined used
-// over the combined allowance) and the closest renewal's days figure.
-test("under auto the aggregate lines carry the aggregated percent and the closest renewal's days through the wiring", async () => {
+// footer's auto line both carry the aggregated percent REMAINING (100 minus
+// the combined used over the combined allowance, no used qualifier) and the
+// closest renewal's days figure.
+test("under auto the aggregate lines carry the aggregated percent remaining and the closest renewal's days through the wiring", async () => {
   const now = Date.now()
   const accounts = [
     {
@@ -539,8 +540,8 @@ test("under auto the aggregate lines carry the aggregated percent and the closes
   await flush()
   const lines = texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
   // The combined used is 250 (of 500) + 30 (of 120) = 280 over the combined
-  // allowance 620 = 45.16% used, and the closest renewal is the alpha
-  // account's (2d out).
+  // allowance 620 = 45.16% used, so the percent REMAINING is 54.84%, and the
+  // closest renewal is the alpha account's (2d out).
   assert.deepEqual(
     lines,
     [
@@ -549,13 +550,13 @@ test("under auto the aggregate lines carry the aggregated percent and the closes
       "alpha",
       "25.00%, 2d, €90.00 left",
       "auto, 2 accounts",
-      "45.16% used, 2d, €340.00 left",
+      "54.84%, 2d, €340.00 left",
     ],
-    "the sidebar renders the per-account two lines, then the aggregate's identity line and its figures line (the aggregated percent and the closest days)",
+    "the sidebar renders the per-account two lines, then the aggregate's identity line and its figures line (the percent remaining and the closest days)",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
-    ["auto: €340.00 left, 45.16% used, 2d"],
+    ["auto: €340.00 left, 54.84%, 2d"],
     "the footer's auto line carries the same aggregate figures in its leaner one-line shape",
   )
 })

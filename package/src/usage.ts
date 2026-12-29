@@ -323,13 +323,14 @@ export interface UsageAggregateGroup {
   readonly limited: readonly string[]
   readonly count: number
   /**
-   * The aggregated percent usage: the combined used over the combined
-   * allowance across the group's accounts with both figures (the
-   * usage-limited contribute nothing). Undefined when no account carries an
-   * allowance figure or the combined allowance is zero: the honest omission,
-   * never a guessed figure.
+   * The aggregated percent REMAINING: 100 minus the combined used over the
+   * combined allowance across the group's accounts with both figures (the
+   * usage-limited contribute nothing) - the same remaining direction the
+   * per-account lines render, never the used share. Undefined when no account
+   * carries an allowance figure or the combined allowance is zero: the honest
+   * omission, never a guessed figure.
    */
-  readonly percentUsed?: number
+  readonly percentRemaining?: number
   /** The group's closest renewal instant (the minimum resetAt among its accounts with one, the limited included: a renewal is a renewal). */
   readonly closestResetAt?: number
 }
@@ -339,9 +340,10 @@ export interface UsageAggregateGroup {
  * sum): a usage-limited account contributes zero and is NAMED in its group's
  * limited list; a pending account (no figures) contributes zero and is not
  * named. Groups appear in first-seen (config) order. The group also carries
- * the aggregated percent usage (combined used over combined allowance) and
- * the closest renewal instant, both derived only from accounts that report
- * the figures.
+ * the aggregated percent REMAINING (100 minus the combined used over the
+ * combined allowance, computed at the source through the same percentRemaining
+ * helper the per-account figures use) and the closest renewal instant, both
+ * derived only from accounts that report the figures.
  */
 export function aggregateRemaining(accounts: readonly UsageAccount[]): ReadonlyArray<UsageAggregateGroup> {
   const groups: {
@@ -389,7 +391,8 @@ export function aggregateRemaining(accounts: readonly UsageAccount[]): ReadonlyA
     sum: group.sum,
     limited: group.limited,
     count: group.count,
-    ...(group.allowanceKnown && group.allowance > 0 && { percentUsed: (group.used / group.allowance) * 100 }),
+    ...(group.allowanceKnown &&
+      group.allowance > 0 && { percentRemaining: percentRemaining((group.used / group.allowance) * 100) }),
     ...(group.closestResetAt !== undefined && { closestResetAt: group.closestResetAt }),
   }))
 }
@@ -522,16 +525,17 @@ export function sidebarAccountLine(account: UsageAccount, now: number): readonly
  * The auto aggregate block's TWO lines, the same two-line shape as the
  * accounts': line 1 the aggregate identity - "auto" plus the account count,
  * with the named limited accounts beside it - line 2 the aggregated figures
- * in the accounts' figures-line shape: the aggregated percent usage (the
- * combined used over the combined allowance, two decimals, its honest "used"
- * qualifier kept; omitted when underivable), the closest renewal's days label
- * (omitted when no renewal is known), then the symbol-prefixed summed
- * remaining - "left" exactly once at the end.
+ * in the accounts' figures-line shape: the aggregated percent REMAINING (100
+ * minus the combined used over the combined allowance, two decimals, NO
+ * qualifier: the same left direction as the accounts' lines, the user's F9
+ * reversal of the used form; omitted when underivable), the closest renewal's
+ * days label (omitted when no renewal is known), then the symbol-prefixed
+ * summed remaining - "left" exactly once at the end.
  */
 export function aggregateLine(group: UsageAggregateGroup, now: number): readonly [string, string] {
   const limited = group.limited.length > 0 ? ` (limited: ${group.limited.join(", ")})` : ""
   const parts: string[] = []
-  if (group.percentUsed !== undefined) parts.push(`${percentLabel(group.percentUsed)}% used`)
+  if (group.percentRemaining !== undefined) parts.push(`${percentLabel(group.percentRemaining)}%`)
   const label = daysLabel(group.closestResetAt, now)
   if (label !== "") parts.push(label)
   parts.push(moneyLabel(group.sum, group.currency))
@@ -543,10 +547,11 @@ export function aggregateLine(group: UsageAggregateGroup, now: number): readonly
  * as the sidebar (the two-decimal percent and days, the ACCOUNT NAME as the
  * label - the identity email never renders here; no secondary figure in the
  * footer), an auto selection renders the aggregated remaining per currency
- * group with the currency symbol, the aggregated percent and the closest
- * renewal's days label (its leaner shape: no count, no limited names), and
- * no selection renders an empty line (the claim stays registered but draws
- * nothing: honest absence).
+ * group with the currency symbol, the aggregated percent REMAINING (no
+ * qualifier, the same left direction as the per-account lines) and the
+ * closest renewal's days label (its leaner shape: no count, no limited
+ * names), and no selection renders an empty line (the claim stays registered
+ * but draws nothing: honest absence).
  */
 export function statusLine(selection: UsageSelection | undefined, snapshot: UsageSnapshot, now: number): string {
   if (selection === undefined) return ""
@@ -554,7 +559,7 @@ export function statusLine(selection: UsageSelection | undefined, snapshot: Usag
     return aggregateRemaining(snapshot.accounts)
       .map((group) => {
         const parts = [`auto: ${moneyLabel(group.sum, group.currency)} left`]
-        if (group.percentUsed !== undefined) parts.push(`${percentLabel(group.percentUsed)}% used`)
+        if (group.percentRemaining !== undefined) parts.push(`${percentLabel(group.percentRemaining)}%`)
         const label = daysLabel(group.closestResetAt, now)
         if (label !== "") parts.push(label)
         return parts.join(", ")
