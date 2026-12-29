@@ -250,7 +250,7 @@ test("buildUsageSnapshot builds the view model: figures verbatim, real error cau
   assert.equal(pending.usageLimited, undefined)
 })
 
-test("aggregateRemaining groups per currency, sums same-currency remaining, aggregates the used-over-allowance percent and the closest renewal, and never crosses currencies", () => {
+test("aggregateRemaining groups per currency, sums same-currency remaining, aggregates the percent REMAINING and the closest renewal, and never crosses currencies", () => {
   const accounts = [
     {
       name: "beta",
@@ -290,16 +290,17 @@ test("aggregateRemaining groups per currency, sums same-currency remaining, aggr
   assert.equal(eur.sum, 100, "the usage-limited account contributes zero")
   assert.deepEqual(eur.limited, ["test"], "the usage-limited account is named in its group")
   assert.equal(eur.count, 2, "both EUR accounts belong to the group")
-  // The aggregated percent usage is the combined used over the combined
-  // allowance across the group's accounts with both figures: only "beta"
-  // contributes (the limited account is excluded from the sums).
-  assert.equal(eur.percentUsed, 75, "the percent is the combined used over the combined allowance")
+  // The aggregated percent is the REMAINING share: 100 minus the combined
+  // used over the combined allowance across the group's accounts with both
+  // figures - only "beta" contributes (the limited account is excluded from
+  // the sums), so 100 of 400 remaining is 25 percent remaining.
+  assert.equal(eur.percentRemaining, 25, "the percent is 100 minus the combined used over the combined allowance")
   assert.equal(eur.closestResetAt, NOW + 6 * DAY_MS, "the group's closest renewal is its only account's resetAt")
   const usd = groups[1]
   assert.equal(usd.sum, 30)
   assert.deepEqual(usd.limited, [])
   assert.equal(usd.count, 1)
-  assert.equal(usd.percentUsed, 75, "30 of 120 remaining is 75 percent used")
+  assert.equal(usd.percentRemaining, 25, "30 of 120 remaining is 25 percent remaining (100 minus the 75 used share)")
   assert.equal(usd.closestResetAt, NOW + 2 * DAY_MS)
   // A pending account (no figures) contributes zero and is NOT named as limited.
   assert.ok(!groups.some((group) => group.limited.includes("pending")))
@@ -308,7 +309,7 @@ test("aggregateRemaining groups per currency, sums same-currency remaining, aggr
   const noAllowance = aggregateRemaining([
     { name: "beta", id: "mistral-vibe-beta", namespace: "beta", remaining: 10, currency: "EUR" },
   ])
-  assert.equal(noAllowance[0].percentUsed, undefined, "without initialBudget there is no aggregated percent")
+  assert.equal(noAllowance[0].percentRemaining, undefined, "without initialBudget there is no aggregated percent")
   assert.equal(noAllowance[0].closestResetAt, undefined, "without resetAt there is no closest renewal")
   // A zero allowance guards the division: no percent, honest omission.
   const zeroAllowance = aggregateRemaining([
@@ -321,7 +322,7 @@ test("aggregateRemaining groups per currency, sums same-currency remaining, aggr
       currency: "EUR",
     },
   ])
-  assert.equal(zeroAllowance[0].percentUsed, undefined, "a zero allowance cannot derive a percent")
+  assert.equal(zeroAllowance[0].percentRemaining, undefined, "a zero allowance cannot derive a percent")
   // The closest renewal is the MINIMUM resetAt across the group's accounts
   // with one, including the usage-limited ones (a renewal is a renewal).
   const closest = aggregateRemaining([
@@ -681,15 +682,16 @@ test("aggregateLine renders the TWO-LINE shape: the auto identity line with the 
   // The user's sidebar layout (F8): line 1 is "auto" plus the account count
   // (the named limited accounts ride here, beside the count), line 2 the
   // aggregated figures in the SAME shape as the accounts' figures line - the
-  // percent (its honest "used" qualifier kept: the aggregate derives the
-  // combined used over the combined allowance, never a remaining percent),
-  // the closest renewal's days, then the summed remaining - "left" once.
+  // percent REMAINING (100 minus the combined used over the combined
+  // allowance, two decimals, NO qualifier: the same left direction as the
+  // accounts' lines - the user's F9 reversal of the used form), the closest
+  // renewal's days, then the summed remaining - "left" once.
   assert.deepEqual(
     aggregateLine(
-      { currency: "EUR", sum: 250.5, limited: [], count: 2, percentUsed: 42.13, closestResetAt: NOW + 6 * DAY_MS },
+      { currency: "EUR", sum: 250.5, limited: [], count: 2, percentRemaining: 57.87, closestResetAt: NOW + 6 * DAY_MS },
       NOW,
     ),
-    ["auto, 2 accounts", "42.13% used, 6d, €250.50 left"],
+    ["auto, 2 accounts", "57.87%, 6d, €250.50 left"],
   )
   assert.deepEqual(
     aggregateLine(
@@ -698,12 +700,12 @@ test("aggregateLine renders the TWO-LINE shape: the auto identity line with the 
         sum: 100,
         limited: ["beta", "test"],
         count: 3,
-        percentUsed: 75,
+        percentRemaining: 25,
         closestResetAt: NOW + 5 * 3_600_000,
       },
       NOW,
     ),
-    ["auto, 3 accounts (limited: beta, test)", "75.00% used, today, €100.00 left"],
+    ["auto, 3 accounts (limited: beta, test)", "25.00%, today, €100.00 left"],
   )
   // Without a derivable percent or renewal the figures line omits both honestly.
   assert.deepEqual(
@@ -714,20 +716,26 @@ test("aggregateLine renders the TWO-LINE shape: the auto identity line with the 
   // A past renewal renders no days figure (daysLabel's honest omission).
   assert.deepEqual(
     aggregateLine(
-      { currency: "EUR", sum: 1, limited: [], count: 1, percentUsed: 90, closestResetAt: NOW - DAY_MS },
+      { currency: "EUR", sum: 1, limited: [], count: 1, percentRemaining: 10, closestResetAt: NOW - DAY_MS },
       NOW,
     ),
-    ["auto, 1 accounts", "90.00% used, €1.00 left"],
+    ["auto, 1 accounts", "10.00%, €1.00 left"],
   )
-  // The word "left" appears EXACTLY ONCE on the figures line, at the end.
+  // The word "left" appears EXACTLY ONCE on the figures line, at the end, and
+  // the "used" qualifier is GONE everywhere (the F9 reversal).
   const rendered = aggregateLine(
-    { currency: "EUR", sum: 250.5, limited: [], count: 2, percentUsed: 42.13, closestResetAt: NOW + 6 * DAY_MS },
+    { currency: "EUR", sum: 250.5, limited: [], count: 2, percentRemaining: 57.87, closestResetAt: NOW + 6 * DAY_MS },
     NOW,
   )
   assert.equal(
     rendered[1].split(" left").length - 1,
     1,
     "the word left appears exactly once on the aggregate figures line",
+  )
+  assert.equal(
+    rendered.join(" ").includes("used"),
+    false,
+    "the aggregate percent is percent REMAINING with no used qualifier anywhere",
   )
 })
 
@@ -802,8 +810,9 @@ test("statusLine renders the selected account, the auto aggregate per currency, 
     "beta: limited - limited (status 402)",
   )
   // An auto selection renders the aggregated remaining per currency group with
-  // the currency symbol, the aggregated percent and the closest days label -
-  // never a cross-currency sum.
+  // the currency symbol, the aggregated percent REMAINING (no used qualifier:
+  // the same left direction as the account selections) and the closest days
+  // label - never a cross-currency sum.
   assert.equal(
     statusLine(
       {
@@ -833,7 +842,7 @@ test("statusLine renders the selected account, the auto aggregate per currency, 
       },
       NOW,
     ),
-    "auto: €250.00 left, 50.00% used, 6d; auto: $30.00 left, 75.00% used, 2d",
+    "auto: €250.00 left, 50.00%, 6d; auto: $30.00 left, 25.00%, 2d",
   )
   // No selection renders an empty line (the claim stays registered but draws nothing).
   assert.equal(statusLine(undefined, snapshot, NOW), "")
