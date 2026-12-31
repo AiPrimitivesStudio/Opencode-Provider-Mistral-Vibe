@@ -35,17 +35,38 @@ Every account is a named account with its own credential store. Run inside OpenC
 /opencode-mistral-vibe:accounts add Alpha
 ```
 
-The agent adds the config entry and the guided sign-in launches: a browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform. To sign in to a configured account again: `/opencode-mistral-vibe:accounts login Alpha`. Already signed in with the `vibe` CLI on this machine? Add the account with `--copy-login` to copy that existing login into the new account's own store before the sign-in - the original store is only ever read, never modified.
+The agent adds the config entry and the guided sign-in launches: a browser opens - sign in with your Mistral Vibe plan account. The command confirms in the session when the login lands. It works on every platform.
+
+- To sign in to a configured account again: `/opencode-mistral-vibe:accounts login Alpha`.
+- Already signed in with the `vibe` CLI on this machine? Add the account with `--copy-login`: the existing login is copied into the new account's own store before the sign-in.
+- The original store is only ever read, never modified.
 
 ### 3. Pick a model and go
 
-Sign in: `/connect` -> **Mistral Vibe · <Account>** -> **Sign in to Mistral Vibe** (the card runs the same headless Vibe login as `/opencode-mistral-vibe:accounts login <name>`), then pick a model in `/models`. The card is one ACCOUNT of the single **Mistral Vibe** provider - never connect the built-in **Mistral** provider, which is a different thing and would add a second Mistral entry.
+Sign in: `/connect` -> **Mistral Vibe · <Account>** -> **Sign in to Mistral Vibe**, then pick a model in `/models`. The card runs the same headless Vibe login as `/opencode-mistral-vibe:accounts login <name>`. The card is one ACCOUNT of the single **Mistral Vibe** provider - never connect the built-in **Mistral** provider, which is a different thing and would add a second Mistral entry.
 
 ### 4. More (optional)
 
 - Another Vibe plan: `/opencode-mistral-vibe:accounts add Beta` - the config entry and the guided sign-in happen for you, and its models appear as `beta/<model>` inside the Mistral Vibe provider ([multi-account guide](docs/reference.md#multiple-accounts)).
-- Health at a glance: `/opencode-mistral-vibe:status` first refreshes every account's budget and publishes the usage snapshot (the same zero-completion plan read the 5-minute cadence runs, so the TUI sidebar stays current), then shows each account's line (the session's identity email beside the account name when the ID token carries one), its budget, its `Usage limit:` line (entered by the observed usage-limit error class - never a period name - with the API's sentence and status verbatim plus the hourly probe when limited, `none`, or `unknown` with the state read's real failure) and, when the payload carries them, a `windows:` segment on the Budget line rendering each window that adds information beyond the top-level budget verbatim (`week 61.20% used (resets in 5h 12m)`; a window mirroring the top-level figures renders once, never twice), with reset durations above 24 hours rendered as days plus hours (`resets in 14d 12h`), plus a Paths section with the machine- and account-specific paths (the interpreter, each account's credential store and session home, the diagnostics log). Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
-- Usage in the TUI: the session sidebar, while it is shown, carries two lines per account (line 1 the identity - the account name plus the session's identity email when the ID token carries one, the account name alone otherwise - line 2 the figures: `46.24%, 6d, $171.59 left`, percent left, the renewal-based days label and the remaining figure with its currency, the word left once at the end) and, under the auto route, the same two-line aggregate (`auto, 2 accounts (limited: Beta)` then `36.02% used, 12d, 340.50 EUR left` per currency, the aggregated percent used, the closest renewal and the summed remaining); the home and prompt footers keep their one-line shape (the account serving the selected model, `Alpha: 46% left, 6d`, or the auto route's aggregated remaining). Every state stays honest: `budget pending` until the first fetch lands, `limited` with the API's own sentence and status, and a failed fetch with its real cause.
+- Health at a glance: `/opencode-mistral-vibe:status` shows every account's live state in one place.
+  - It first refreshes every account's budget and publishes the usage snapshot, the same zero-completion plan read the 5-minute cadence runs, so the TUI sidebar stays current.
+  - Each account's line carries the session's identity email beside the account name when the ID token carries one.
+  - The Budget line renders the account's remaining figure and reset, and gains a `windows:` segment when the payload carries windows that add information beyond the top-level budget.
+  - Windows render verbatim (`week 61.20% used (resets in 5h 12m)`); a window mirroring the top-level figures renders once, never twice, and resets above 24 hours render as days plus hours (`resets in 14d 12h`).
+  - The `Usage limit:` line is entered by the observed usage-limit error class, never a period name: the API's sentence and status verbatim, plus the hourly probe when limited, or `none`, or `unknown` with the state read's real failure.
+  - A Paths section lists the machine- and account-specific paths: the interpreter, each account's credential store and session home, and the diagnostics log.
+  - Your models with costs: `/opencode-mistral-vibe:models`. Every command: `/opencode-mistral-vibe:help`.
+- Usage in the TUI: the session sidebar and the home and prompt footers surface the live figures.
+  - The sidebar usage block carries a header line, new in v6.4.0: `▼ Mistral Vibe usage` when expanded, `▶ Mistral Vibe usage, N accounts` when collapsed.
+  - A mouse click on the header collapses or expands the block; the choice persists across TUI restarts, and the default is expanded.
+  - Each account renders two lines: line 1 the identity, line 2 the figures.
+  - Line 1 is the account name plus the session's identity email when the ID token carries one, the account name alone otherwise.
+  - Line 2 is the figures (`46.24%, 6d, $171.59 left`): percent left, the renewal-based days label, the remaining figure with its currency, the word left once at the end.
+  - Under the auto route the same two-line aggregate renders per currency: `auto, 2 accounts (limited: Beta)` then `36.02%, 12d, €340.50 left` (percent remaining, the closest renewal, the summed remaining).
+  - The home and prompt footers keep their one-line shape: the account serving the selected model (`Alpha: 46.24% left, 6d`) or the auto route's aggregated remaining.
+  - Two commands, new in v6.4.0, toggle visibility: `/opencode-mistral-vibe:sidebar-usage` for the sidebar usage block, `/opencode-mistral-vibe:statusbar-usage` for the status bar usage lines.
+  - Both settings persist, default to visible, and land at the next TUI restart or plugin reload.
+  - Every state stays honest: `budget pending` until the first fetch lands, `limited` with the API's own sentence and status, and a failed fetch with its real cause.
 
 ## How it works
 
