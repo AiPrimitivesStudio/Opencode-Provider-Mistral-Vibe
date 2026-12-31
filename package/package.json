@@ -1,6 +1,6 @@
 {
   "name": "@aiprimitivesstudio/opencode-mistral-vibe",
-  "version": "6.3.2",
+  "version": "6.3.1",
   "license": "MIT",
   "author": "AiPrimitivesStudio",
   "repository": {
@@ -63,7 +63,7 @@
   },
   "dependencies": {
     "@ai-sdk/provider": "4.0.39",
-    "@aiprimitivesstudio/mistral-vibe-runtime": "^4.1.1",
+    "@aiprimitivesstudio/mistral-vibe-runtime": "^4.1.2",
     "@opencode/plugin": "^2.2.5",
     "zod": "4.6.7"
   },
