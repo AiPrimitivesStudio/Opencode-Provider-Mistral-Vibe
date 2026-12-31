@@ -515,6 +515,59 @@ test("USAGE_RPC pins the port: one snapshot method with the empty input and the 
   )
 })
 
+test("a null window amount is accepted and carried verbatim: the snapshot boundary parses it, the store keeps it, nothing invents a figure", () => {
+  // The issue-47 payload shape: a numeric monthly amount beside a weekly
+  // window whose amount is null (the API reports no amount for it). The null
+  // is accepted and carried explicitly - never invented into a numeric limit,
+  // never dropped, never a sentinel string in the figures.
+  const month = { name: "month", amount: 300, usage_percentage: 14.66, included: true }
+  const week = { name: "week", amount: null, usage_percentage: 61.2, included: true }
+  // The RPC snapshot boundary parses the null verbatim (the zod wire contract
+  // is the one boundary that would reject it).
+  const parsed = UsageSnapshotSchema.parse({
+    accounts: [
+      { name: "beta", id: "mistral-vibe-beta", namespace: "beta", percentRemaining: 73, windows: [month, week] },
+    ],
+    auto: false,
+    generatedAt: NOW,
+  })
+  assert.deepEqual(
+    parsed.accounts[0].windows,
+    [month, week],
+    "a null window amount parses at the snapshot boundary and rides verbatim",
+  )
+  // The plugin-local store keeps it verbatim too (recordUsage -> buildUsageSnapshot).
+  resetUsageStore()
+  recordUsage({ id: "mistral-vibe-beta" }, { percentRemaining: 73, windows: [month, week] })
+  const built = buildUsageSnapshot({
+    accounts: [{ name: "Beta", id: "mistral-vibe-beta", namespace: "beta" }],
+    readUsage: usageRecord,
+    readRuntimeState: () => ({
+      budget: undefined,
+      budgetError: undefined,
+      budgetFailures: 0,
+      cooldownUntil: 0,
+      rateLimitCount: 0,
+      rateLimitWindowStart: 0,
+      usageLimited: undefined,
+    }),
+    auto: false,
+    now: NOW,
+  })
+  assert.deepEqual(
+    built.accounts[0].windows,
+    [month, week],
+    "the built snapshot carries the null amount verbatim, the window never dropped",
+  )
+  // The dedup carries a null-amount window like any other: it judges on the
+  // percent and reset alone, so an unprovable or distinct window stays.
+  assert.deepEqual(
+    distinctWindows([month, week], { usagePercentage: 42.5, resetAt: NOW }),
+    [month, week],
+    "the windows dedup never drops a window over its amount",
+  )
+})
+
 test("seedSnapshot builds the all-pending snapshot the TUI seeds its memory store with", () => {
   const seeded = seedSnapshot({
     accounts: [
