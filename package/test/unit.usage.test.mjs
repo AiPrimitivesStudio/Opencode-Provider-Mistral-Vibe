@@ -16,8 +16,10 @@ const {
   buildUsageSnapshot,
   currencySymbol,
   normalizeCollapsed,
+  normalizeVisible,
   sidebarHeaderLine,
   toggleCollapsed,
+  toggleVisible,
   daysLabel,
   daysLeft,
   distinctWindows,
@@ -950,4 +952,30 @@ test("sidebarHeaderLine renders the collapse header: the expanded arrow without 
     "no pluralization: 1 accounts is the pinned wording",
   )
   assert.equal(sidebarHeaderLine(true, 0), "▶ Mistral Vibe usage, 0 accounts")
+})
+
+test("normalizeVisible reads visible unless the record carries an explicit { visible: false }; toggleVisible is the negation", () => {
+  // The persisted visibility state is a durable-store value read through a
+  // normalizer whose default is INVERTED from the collapse's: today's behavior
+  // is the VISIBLE surface, so anything absent or corrupt - an empty object
+  // (a store written by nothing), an undefined field, a plain string, a
+  // truthy-but-not-boolean value - reads VISIBLE (the fail-open default,
+  // never a crash and never a silently hidden surface). ONLY the explicit
+  // boolean false reads hidden: the user's own visibility choice.
+  assert.equal(normalizeVisible({ visible: true }), true)
+  assert.equal(normalizeVisible({}), true)
+  assert.equal(normalizeVisible(undefined), true)
+  assert.equal(normalizeVisible("no"), true)
+  assert.equal(normalizeVisible({ visible: "no" }), true)
+  assert.equal(normalizeVisible({ visible: 0 }), true)
+  assert.equal(normalizeVisible({ visible: false }), false)
+  // The toggle is exactly the negation of the normalized read: shown flips
+  // to hidden, hidden flips back, and any unknown shape reads visible so
+  // its toggle lands on hidden.
+  assert.equal(toggleVisible({ visible: true }), false)
+  assert.equal(toggleVisible({ visible: false }), true)
+  assert.equal(toggleVisible({}), false)
+  assert.equal(toggleVisible(undefined), false)
+  assert.equal(toggleVisible({ visible: false }), !normalizeVisible({ visible: false }))
+  assert.equal(toggleVisible({}), !normalizeVisible({}))
 })

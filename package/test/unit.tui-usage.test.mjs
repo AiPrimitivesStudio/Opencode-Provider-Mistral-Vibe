@@ -18,6 +18,16 @@ import { USAGE_RPC, daysLabel } from "../src/usage.ts"
 // byte-for-byte re-expansion, the store residency (fresh renders and pushes
 // read the durable store), the collapsed-wraps-honesty behavior and the
 // fail-open toggle.
+//
+// The visibility-commands slice (tests 33-37): the fake's durable store gains
+// the two visibility keys (sidebar-usage-visible, statusbar-usage-visible,
+// initial { visible: true }) plus a durable seam that seeds a PERSISTED value
+// over the initial (what the registered toggle commands write server-side),
+// and the pins cover the hidden sidebar (no sidebar claim, the data still
+// flows), the hidden status bar (no footer claims), both hidden (no claims at
+// all, the pull and push still land), the re-registration (a later
+// registration with the setting visible again claims again, the honest states
+// returned) and the default-visible persistence across registrations.
 
 const DAY_MS = 86_400_000
 
@@ -45,13 +55,15 @@ const FAKE_THEME = {
   },
 }
 
-function fakeTuiContext({ options = {}, model, snapshot, collapseMutation } = {}) {
+function fakeTuiContext({ options = {}, model, snapshot, collapseMutation, durable } = {}) {
   const claims = []
   const unregisterCalls = []
   const eventHandlers = new Map()
   let pullCalls = 0
   let store
   let collapseStore
+  let sidebarVisibleStore
+  let statusbarVisibleStore
   let collapseMutations = 0
   const context = {
     options,
@@ -84,21 +96,31 @@ function fakeTuiContext({ options = {}, model, snapshot, collapseMutation } = {}
       // memory fake (the production mutator returns a promise; the fail-open
       // pin injects a throwing one through collapseMutation).
       store: (key, { initial }) => {
-        assert.equal(
-          key,
-          "usage-sidebar-collapsed",
-          "the collapse state persists in the durable store under its documented key",
+        assert.ok(
+          ["usage-sidebar-collapsed", "sidebar-usage-visible", "statusbar-usage-visible"].includes(key),
+          `the durable store reads a documented key, got: ${key}`,
         )
-        assert.deepEqual(initial, { collapsed: false }, "the persisted default is the expanded state")
-        collapseStore = { ...initial }
-        return [
-          collapseStore,
-          (mutation) => {
-            collapseMutations += 1
-            if (collapseMutation) return collapseMutation(mutation, collapseStore)
-            return mutation(collapseStore)
-          },
-        ]
+        // A persisted value wins over the initial (the real durable store
+        // only applies the initial when the key is absent): the durable seam
+        // is what the visibility commands write server-side.
+        const seeded = durable?.[key]
+        if (key === "usage-sidebar-collapsed") {
+          assert.deepEqual(initial, { collapsed: false }, "the persisted default is the expanded state")
+          collapseStore = seeded !== undefined ? { ...seeded } : { ...initial }
+          return [
+            collapseStore,
+            (mutation) => {
+              collapseMutations += 1
+              if (collapseMutation) return collapseMutation(mutation, collapseStore)
+              return mutation(collapseStore)
+            },
+          ]
+        }
+        assert.deepEqual(initial, { visible: true }, "the persisted default is the visible state")
+        const visible = seeded !== undefined ? { ...seeded } : { ...initial }
+        if (key === "sidebar-usage-visible") sidebarVisibleStore = visible
+        else statusbarVisibleStore = visible
+        return [visible, (mutation) => mutation(visible)]
       },
     },
     ui: {
@@ -118,6 +140,8 @@ function fakeTuiContext({ options = {}, model, snapshot, collapseMutation } = {}
     store: () => store,
     collapseStore: () => collapseStore,
     collapseMutations: () => collapseMutations,
+    sidebarVisibleStore: () => sidebarVisibleStore,
+    statusbarVisibleStore: () => statusbarVisibleStore,
   }
 }
 
@@ -839,4 +863,162 @@ test("a throwing collapse mutator never crashes the toggle and the render keeps 
     before,
     "the render keeps the previous (expanded) state after the failed toggle",
   )
+})
+
+// Test 33, the hidden-sidebar pin: a persisted sidebar-usage-visible of false
+// skips the sidebar CLAIM (honestly absent, not an empty render), while the
+// two footer claims still register and the data still flows - the pull runs
+// and the push mutates the live view for the surfaces that remain visible.
+test("a hidden sidebar setting skips the sidebar claim; the footers claim and the data still flows", async () => {
+  const { context, claims, eventHandlers, pullCalls, store, sidebarVisibleStore } = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    model: { providerID: "mistral-vibe-beta", modelID: "beta/mistral-small-latest" },
+    snapshot: Promise.resolve(figuresSnapshot()),
+    durable: { "sidebar-usage-visible": { visible: false } },
+  })
+  registerUsageSurfaces(context)
+  await flush()
+  assert.equal(pullCalls(), 1, "the pull runs regardless of the visibility settings")
+  assert.equal(byAppend(claims, "sidebar.content"), undefined, "no sidebar claim when the setting reads hidden")
+  assert.ok(byAppend(claims, "home.footer.status"), "the home footer still claims")
+  assert.ok(byAppend(claims, "prompt.footer.status"), "the prompt footer still claims")
+  assert.deepEqual(sidebarVisibleStore(), { visible: false }, "the hidden state lives in the durable store")
+  // The data flows for the visible surfaces: the push mutates the live view
+  // and the footer renders the pushed figures.
+  eventHandlers.get("updated")({
+    data: {
+      accounts: [
+        {
+          ...betaIdentity,
+          percentRemaining: 42,
+          remaining: 5.25,
+          currency: "EUR",
+          resetAt: Date.now() + 2.5 * DAY_MS,
+          fetchedAt: 1_700_000_000_009,
+        },
+      ],
+      auto: false,
+      generatedAt: 1_700_000_000_010,
+    },
+  })
+  assert.equal(
+    store().generatedAt,
+    1_700_000_000_010,
+    "the push still mutates the live view when the sidebar is hidden",
+  )
+  assert.deepEqual(
+    texts(byAppend(claims, "home.footer.status").render({})),
+    ["beta: 42.00% left, 2d"],
+    "the visible footer renders the pushed figures",
+  )
+})
+
+// Test 34, the hidden-status-bar pin: a persisted statusbar-usage-visible of
+// false skips BOTH footer claims, while the sidebar claim still registers
+// (its block renders unchanged - the footers' wording is untouched by design).
+test("a hidden status bar setting skips both footer claims; the sidebar claim stays and renders", async () => {
+  const { context, claims, pullCalls } = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+    durable: { "statusbar-usage-visible": { visible: false } },
+  })
+  registerUsageSurfaces(context)
+  await flush()
+  assert.equal(pullCalls(), 1, "the pull runs regardless of the visibility settings")
+  assert.equal(byAppend(claims, "home.footer.status"), undefined, "no home footer claim when the setting reads hidden")
+  assert.equal(
+    byAppend(claims, "prompt.footer.status"),
+    undefined,
+    "no prompt footer claim when the setting reads hidden",
+  )
+  const lines = renderedLines(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
+  assert.deepEqual(
+    lines.map((line) => line.text),
+    ["▼ Mistral Vibe usage", "beta", "73.00%, 6d, €12.50 left"],
+    "the sidebar block renders today's shape (the visibility choice never rewrites it)",
+  )
+})
+
+// Test 35, the both-hidden pin: with both settings hidden NO claim is made at
+// all - honestly absent, never an empty render - but the pull still ran and
+// the push subscription still landed: the data flows, only the display hides.
+test("both settings hidden claim nothing, but the pull ran and the push subscription still landed", async () => {
+  const { context, claims, eventHandlers, pullCalls, store } = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+    durable: { "sidebar-usage-visible": { visible: false }, "statusbar-usage-visible": { visible: false } },
+  })
+  const cleanups = registerUsageSurfaces(context)
+  await flush()
+  assert.equal(pullCalls(), 1, "the pull runs regardless of the visibility settings")
+  assert.equal(claims.length, 0, "no claims at all when both surfaces are hidden")
+  assert.ok(eventHandlers.has("updated"), "the push subscription still lands: the data flows, only the display hides")
+  eventHandlers.get("updated")({
+    data: {
+      accounts: [{ ...betaIdentity, percentRemaining: 42 }],
+      auto: false,
+      generatedAt: 1_700_000_000_020,
+    },
+  })
+  assert.equal(store().generatedAt, 1_700_000_000_020, "the push still mutates the live view with every claim hidden")
+  for (const cleanup of cleanups) cleanup()
+})
+
+// Test 36, the re-registration pin: a hidden setting skips the claim at
+// registration, and a LATER registration (a fresh registerUsageSurfaces call -
+// the TUI restart or plugin reload after the toggle command wrote visible
+// again) claims the surface back with today's honest shape. The visibility
+// choice hides the surface; it never deletes the honest states.
+test("a later registration with the setting visible again claims the sidebar back with today's shape", async () => {
+  const durable = { "sidebar-usage-visible": { visible: false } }
+  const hidden = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+    durable,
+  })
+  registerUsageSurfaces(hidden.context)
+  await flush()
+  assert.equal(byAppend(hidden.claims, "sidebar.content"), undefined, "hidden at registration: no sidebar claim")
+  // The toggle command's write lands in the same durable backing.
+  durable["sidebar-usage-visible"] = { visible: true }
+  const shown = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+    durable,
+  })
+  registerUsageSurfaces(shown.context)
+  await flush()
+  assert.deepEqual(
+    texts(byAppend(shown.claims, "sidebar.content").render({ sessionID: "s1" })),
+    ["▼ Mistral Vibe usage", "beta", "73.00%, 6d, €12.50 left"],
+    "visible again at the later registration: the claim returns with today's honest shape",
+  )
+})
+
+// Test 37, the default-visible persistence pin: with nothing persisted both
+// settings read their { visible: true } default, every surface claims exactly
+// today's shape, and the untouched durable state persists across
+// registrations (a second fresh registration over the same backing still
+// claims all three).
+test("the visible default persists across registrations: two fresh registrations claim today's three surfaces", async () => {
+  const durable = {}
+  const first = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+    durable,
+  })
+  registerUsageSurfaces(first.context)
+  await flush()
+  assert.equal(first.claims.length, 3, "the visible default claims all three surfaces")
+  const second = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+    durable,
+  })
+  registerUsageSurfaces(second.context)
+  await flush()
+  assert.equal(second.claims.length, 3, "the untouched durable state still reads visible at the next registration")
+  assert.ok(byAppend(second.claims, "sidebar.content"), "the sidebar claim is back at the second registration")
+  assert.ok(byAppend(second.claims, "home.footer.status"), "the home footer claim is back")
+  assert.ok(byAppend(second.claims, "prompt.footer.status"), "the prompt footer claim is back")
 })

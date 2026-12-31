@@ -45,6 +45,16 @@ export const COMMAND_SUMMARY: readonly CommandSummaryEntry[] = [
     description:
       "add, remove or rename a Vibe account, or run its guided login (the command edits the config itself; the agent steer is the fallback)",
   },
+  {
+    name: "sidebar-usage",
+    args: "",
+    description: "Toggle the TUI sidebar's Mistral Vibe usage block between shown and hidden",
+  },
+  {
+    name: "statusbar-usage",
+    args: "",
+    description: "Toggle the TUI status bar's Mistral Vibe usage data between shown and hidden",
+  },
 ]
 
 /** The eight plugin options in display order; the defaults come from resolveConfig({}). */

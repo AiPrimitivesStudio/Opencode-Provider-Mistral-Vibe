@@ -19,7 +19,7 @@ const COMMAND_LINES = [
 ]
 
 // (1) the three static constants
-test("COMMAND_SUMMARY lists exactly the seven live commands; OPTIONS_SUMMARY exactly the eight options", () => {
+test("COMMAND_SUMMARY lists exactly the nine live commands; OPTIONS_SUMMARY exactly the eight options", () => {
   assert.deepEqual(COMMAND_SUMMARY, [
     { name: "version", args: "", description: "the version report" },
     { name: "report", args: "[text]", description: "the bug-report handoff" },
@@ -37,6 +37,16 @@ test("COMMAND_SUMMARY lists exactly the seven live commands; OPTIONS_SUMMARY exa
       args: "add <name> [--copy-login] | remove <name> [--delete-credentials] | rename <old> <new> | login <name>",
       description:
         "add, remove or rename a Vibe account, or run its guided login (the command edits the config itself; the agent steer is the fallback)",
+    },
+    {
+      name: "sidebar-usage",
+      args: "",
+      description: "Toggle the TUI sidebar's Mistral Vibe usage block between shown and hidden",
+    },
+    {
+      name: "statusbar-usage",
+      args: "",
+      description: "Toggle the TUI status bar's Mistral Vibe usage data between shown and hidden",
     },
   ])
   assert.deepEqual(

@@ -38,6 +38,12 @@ function fakeContext({ options, state = { lastCheck: 0 }, deaths } = {}) {
           const collapse = { ...initial }
           return [collapse, async (mutation) => void mutation(collapse)]
         }
+        // The two usage-visibility settings (the toggle commands' durable
+        // keys): read at every registration to decide which surfaces claim.
+        if (key === "sidebar-usage-visible" || key === "statusbar-usage-visible") {
+          const visibility = { ...initial }
+          return [visibility, async () => {}]
+        }
         assert.equal(key, "update", "the tui part stores the update state under the documented key")
         if (current.lastCheck === undefined) current = { ...initial }
         return [current, async (mutation) => void mutation(current)]

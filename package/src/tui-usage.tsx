@@ -23,6 +23,14 @@
 // short-circuits the detail rows (a user-initiated VISIBILITY choice that
 // wraps the honest states, never replaces them - expanding returns them
 // byte-identically), and the two footer claims are untouched by the collapse.
+//
+// The usage-surface VISIBILITY settings ride the same durable storage.store
+// surface: the two keys the toggle commands write server-side
+// (sidebar-usage-visible, statusbar-usage-visible, default visible) are read
+// at registration, and a hidden setting skips its claim entirely (honestly
+// absent, never an empty render) while the RPC pull and push keep flowing - a
+// later registration with the setting visible again claims the surface back
+// unchanged.
 import type { Context } from "@opencode/plugin/tui/plugin"
 import type { ResolvedTheme } from "@opencode/theme/tui"
 import type { JSX } from "@opentui/solid"
@@ -32,6 +40,7 @@ import {
   aggregateLine,
   aggregateRemaining,
   normalizeCollapsed,
+  normalizeVisible,
   seedSnapshot,
   selectedUsage,
   sidebarAccountLine,
@@ -80,6 +89,12 @@ function pullErrorCause(error: unknown): string {
  * implicit index signature only object-literal types carry.
  */
 type UsageSidebarCollapse = { collapsed: boolean }
+
+/**
+ * The persisted usage-surface visibility state (the toggle commands' two
+ * durable keys). The same Json-boundary type alias as the collapse state.
+ */
+type UsageVisibility = { visible: boolean }
 
 /** The line color by state: error and limited lines in the error token, pending in the dim token, figures in the base text token. */
 function lineColor(account: UsageAccount, theme: ResolvedTheme) {
@@ -178,6 +193,22 @@ export function registerUsageSurfaces(context: Context): Array<() => void> {
   const [collapseState, mutateCollapse] = context.storage.store<UsageSidebarCollapse>("usage-sidebar-collapsed", {
     initial: { collapsed: false },
   })
+  // The two usage-surface VISIBILITY settings, created through the same
+  // durable storage.store surface (the server-side toggle commands write
+  // these keys through the shared plugin storage - the same cross-process
+  // seam the credential-death store rides). The initial { visible: true }
+  // only applies when the key was never written: today's behavior is the
+  // visible surface, and a hidden surface is always the user's own explicit
+  // choice. The decision is read at REGISTRATION (a hidden setting skips the
+  // claim - honestly absent, never an empty render), so a toggle lands at
+  // the next registerUsageSurfaces call (a TUI restart or plugin reload);
+  // the RPC pull and push flow regardless.
+  const [sidebarVisible] = context.storage.store<UsageVisibility>("sidebar-usage-visible", {
+    initial: { visible: true },
+  })
+  const [statusbarVisible] = context.storage.store<UsageVisibility>("statusbar-usage-visible", {
+    initial: { visible: true },
+  })
   // The fail-open toggle: a synchronous throw from the store's mutator is
   // caught and a rejected promise swallowed, so a failing durable write never
   // crashes the mouse handler - the render keeps the previous state (the
@@ -203,23 +234,33 @@ export function registerUsageSurfaces(context: Context): Array<() => void> {
     initial: seedSnapshot({ accounts: config.accounts, auto: config.auto !== undefined }),
   })
   // The three append claims plus the push subscription, shared by both paths.
+  // The push subscription lands REGARDLESS of the visibility settings (the
+  // data flows; only the display hides), and each claim is made only when its
+  // setting reads visible: a hidden surface is honestly absent - the claim is
+  // skipped, never registered to render empty - and a later registration with
+  // the setting visible again claims it back unchanged.
   const claimSurfaces = () => {
     const selected = (): UsageSelection | undefined => selectedUsage(context.ui.model.current()?.modelID, snapshot)
-    unregisters.push(
-      context.ui.slot({
-        append: "sidebar.content",
-        render: () => renderSidebarBlock(snapshot, context.theme, normalizeCollapsed(collapseState), onToggleCollapse),
-      }),
-      context.ui.slot({
-        append: "home.footer.status",
-        render: () => renderStatusLine(selected(), snapshot, context.theme),
-      }),
-      context.ui.slot({
-        append: "prompt.footer.status",
-        render: () => renderStatusLine(selected(), snapshot, context.theme),
-      }),
-      rpc.events.on("updated", (payload) => setSnapshot((draft) => assignSnapshot(draft, payload.data))),
-    )
+    unregisters.push(rpc.events.on("updated", (payload) => setSnapshot((draft) => assignSnapshot(draft, payload.data))))
+    if (normalizeVisible(sidebarVisible))
+      unregisters.push(
+        context.ui.slot({
+          append: "sidebar.content",
+          render: () =>
+            renderSidebarBlock(snapshot, context.theme, normalizeCollapsed(collapseState), onToggleCollapse),
+        }),
+      )
+    if (normalizeVisible(statusbarVisible))
+      unregisters.push(
+        context.ui.slot({
+          append: "home.footer.status",
+          render: () => renderStatusLine(selected(), snapshot, context.theme),
+        }),
+        context.ui.slot({
+          append: "prompt.footer.status",
+          render: () => renderStatusLine(selected(), snapshot, context.theme),
+        }),
+      )
   }
   const pullFailure = (error: unknown) =>
     setSnapshot((draft) => {

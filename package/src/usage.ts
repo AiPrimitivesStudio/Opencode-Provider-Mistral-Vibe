@@ -513,6 +513,26 @@ export function sidebarHeaderLine(collapsed: boolean, accountCount: number): str
   return collapsed ? `▶ Mistral Vibe usage, ${accountCount} accounts` : "▼ Mistral Vibe usage"
 }
 
+// --- the usage-surface visibility helpers (pure, durable-store-shaped) ------
+
+/**
+ * Normalize a persisted visibility value: HIDDEN only for the explicit
+ * { visible: false }. Everything else - an empty object, a missing field, a
+ * plain string, a falsy-but-not-false value - reads VISIBLE. The default is
+ * INVERTED from the collapse's on purpose: the visible surface is today's
+ * behavior, so an unexpected durable-store shape (or a store the toggle
+ * commands never wrote) can never silently hide a surface - only the user's
+ * own explicit choice can.
+ */
+export function normalizeVisible(value: unknown): boolean {
+  return !(typeof value === "object" && value !== null && (value as { visible?: unknown }).visible === false)
+}
+
+/** The visibility toggle's next state: the negation of the normalized read (shown flips to hidden and back, an unknown shape reads visible so its toggle lands on hidden). */
+export function toggleVisible(value: unknown): boolean {
+  return !normalizeVisible(value)
+}
+
 // --- the pure line renderers (exact wording, unit-tested without any JSX) ------
 
 const causeSuffix = (status: number | undefined): string => (status !== undefined ? ` (status ${status})` : "")
