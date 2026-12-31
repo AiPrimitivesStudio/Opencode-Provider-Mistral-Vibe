@@ -357,6 +357,39 @@ elif scenario == "budget-windows":
         send(CATALOG)
     else:
         send(RESULT)
+elif scenario == "budget-window-null-amount":
+    # The issue-47 payload shape: a numeric monthly amount beside a weekly
+    # window whose amount is null (the API reports no amount for it). The
+    # reduced regression shape the reporter supplied, synthetic figures only.
+    if request.get("type") == "budget":
+        send(
+            dict(
+                BUDGET,
+                windows=[
+                    {
+                        "name": "month",
+                        "counts_for": "customer",
+                        "amount": 300.0,
+                        "used": 43.9795371,
+                        "usage_percentage": 14.6598457,
+                        "included": True,
+                        "resets_at": "2026-12-26T00:00:00Z",
+                    },
+                    {
+                        "name": "week",
+                        "counts_for": "customer",
+                        "amount": None,
+                        "usage_percentage": 61.2,
+                        "included": True,
+                        "resets_at": "2026-12-28T09:00:00Z",
+                    },
+                ],
+            )
+        )
+    elif request.get("type") == "probe":
+        send(CATALOG)
+    else:
+        send(RESULT)
 elif scenario == "budget-identity":
     # The identity-bearing budget answer: the same figures as the default
     # budget plus the session's display identity (a FABRICATED fixture

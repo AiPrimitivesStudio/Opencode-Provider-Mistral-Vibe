@@ -1187,6 +1187,54 @@ test("fetchBudgetViaBridge maps the budget event's windows into the stored budge
   )
 })
 
+test("fetchUsage carries a null window amount into the plugin-local usage record verbatim (the issue-47 payload: a numeric month beside a null week)", async () => {
+  process.env.FAKE_BRIDGE_SCENARIO = "budget-window-null-amount"
+  const { usageRecord, resetUsageStore } = await import("../src/usage.ts")
+  resetUsageStore()
+  const ctx = mockContext({
+    connection: CONNECTION,
+    options: { python: vibePython(), accounts: [{ name: "A" }, { name: "B" }] },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await poll(
+      () =>
+        usageRecord("mistral-vibe-a")?.windows !== undefined && usageRecord("mistral-vibe-b")?.windows !== undefined,
+      { timeoutMs: 20_000, intervalMs: 25, label: "the null-amount windows-bearing budget fetch" },
+    )
+    const record = usageRecord("mistral-vibe-a")
+    // The payload's windows ride into the plugin-local record verbatim: the
+    // numeric monthly amount beside the null weekly amount, the null carried
+    // explicitly - never invented into a numeric limit, never dropped (the
+    // reporter's reduced issue-47 shape, synthetic figures only).
+    assert.deepEqual(record.windows, [
+      {
+        name: "month",
+        counts_for: "customer",
+        amount: 300.0,
+        used: 43.9795371,
+        usage_percentage: 14.6598457,
+        included: true,
+        resets_at: "2026-12-26T00:00:00Z",
+      },
+      {
+        name: "week",
+        counts_for: "customer",
+        amount: null,
+        usage_percentage: 61.2,
+        included: true,
+        resets_at: "2026-12-28T09:00:00Z",
+      },
+    ])
+    // The rest of the mapping discipline is untouched by the null window.
+    assert.equal(record.percentRemaining, 57.5, "the percent is 100 minus the payload's usage_percentage")
+    assert.equal(record.remaining, 5.75, "the remaining computation stays the top-level one")
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
 test("a single-account config fetches a budget on the always-on cadence: the runtime store holds it and the plugin-local store holds the percent", async () => {
   const { usageRecord } = await import("../src/usage.ts")
   const ctx = mockContext({

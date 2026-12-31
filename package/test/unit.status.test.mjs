@@ -611,6 +611,45 @@ test("reset durations above 24 hours render days plus hours; within 24 hours the
   )
 })
 
+// (3f) the null window amount: the API reports no amount for a window, so the
+// window line renders its name, percent and reset with NO money figure - the
+// existing omission convention, never an invented amount and never a sentinel
+// string standing in for one.
+test("a null-amount window renders its percent and reset with no money figure or sentinel", async () => {
+  const message = buildStatusMessage(
+    await collectStatus(
+      deps({
+        autoState: () =>
+          autoWith({
+            budget: {
+              remaining: 256.02,
+              fetchedAt: NOW - 60_000,
+              resetAt: NOW + 52 * 3600 * 1000,
+              currency: "USD",
+              windows: [
+                { name: "month", amount: 300, usage_percentage: 14.6598457, resets_at: "2026-12-05T19:00:00.000Z" },
+                { name: "week", amount: null, usage_percentage: 61.2, resets_at: "2026-12-03T20:12:00.000Z" },
+              ],
+            },
+          }),
+      }),
+    ),
+  )
+  assert.ok(
+    message.includes(
+      "  Budget: 256.02 USD remaining, resets in 2d 4h; windows: month 14.66% used (resets in 2d 4h), week 61.20% used (resets in 5h 12m)",
+    ),
+    `the null-amount window renders its name, percent and reset exactly like any window, got:\n${message}`,
+  )
+  // The window lines never carry a money figure for the null amount: no
+  // invented number, no sentinel string (null/None/NaN/N-A) anywhere in them.
+  const segment = message.split("windows: ")[1]?.split(";")[0] ?? ""
+  assert.ok(
+    !/\$|USD|null|None|NaN|N\/A/.test(segment),
+    `the window lines render no money figure and no sentinel for a null amount, got: ${segment}`,
+  )
+})
+
 // (4) catalog source lines
 test("catalog source lines: remote/cache/local per account, not recorded, and the failure rendering", async () => {
   const message = buildStatusMessage(

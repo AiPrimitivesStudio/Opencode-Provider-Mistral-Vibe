@@ -26,7 +26,12 @@ const DAY_MS = 86_400_000
  */
 export type UsageWindow = {
   readonly name: string
-  readonly amount: number
+  /**
+   * The window's limit: null when the API reports no amount for it (issue
+   * #47's weekly shape) - carried verbatim, never invented into a numeric
+   * limit, never dropped, and never rendered as a figure.
+   */
+  readonly amount: number | null
   readonly usage_percentage: number
   readonly used?: number
   readonly counts_for?: string
@@ -161,7 +166,9 @@ export type UsageSnapshot = {
 
 const UsageWindowSchema = z.object({
   name: z.string(),
-  amount: z.number(),
+  // Null when the API reports no amount for the window (issue #47): accepted
+  // and carried verbatim, never rejected, never invented.
+  amount: z.number().nullable(),
   usage_percentage: z.number(),
   used: z.number().optional(),
   counts_for: z.string().optional(),
