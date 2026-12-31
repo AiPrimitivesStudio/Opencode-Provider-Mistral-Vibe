@@ -30,6 +30,14 @@ function fakeContext({ options, state = { lastCheck: 0 }, deaths } = {}) {
           const deathsState = deaths ?? {}
           return [deathsState, async () => {}]
         }
+        // The sidebar collapse store (src/tui-usage.tsx): the durable state
+        // registerUsageSurfaces creates in every TUI instance, before any
+        // zero-account decision - the same async mutator shape as the update
+        // store's fake.
+        if (key === "usage-sidebar-collapsed") {
+          const collapse = { ...initial }
+          return [collapse, async (mutation) => void mutation(collapse)]
+        }
         assert.equal(key, "update", "the tui part stores the update state under the documented key")
         if (current.lastCheck === undefined) current = { ...initial }
         return [current, async (mutation) => void mutation(current)]

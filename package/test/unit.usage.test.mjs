@@ -15,6 +15,9 @@ const {
   aggregateRemaining,
   buildUsageSnapshot,
   currencySymbol,
+  normalizeCollapsed,
+  sidebarHeaderLine,
+  toggleCollapsed,
   daysLabel,
   daysLeft,
   distinctWindows,
@@ -906,4 +909,45 @@ test("statusLine renders the selected account, the auto aggregate per currency, 
     generatedAt: NOW,
   }
   assert.equal(statusLine({ kind: "auto" }, pending, NOW), "")
+})
+
+test("normalizeCollapsed reads true only for an explicit { collapsed: true }; toggleCollapsed is the negation", () => {
+  // The persisted collapse state is a durable-store value read through a
+  // normalizer: ONLY the explicit boolean true reads as collapsed - an empty
+  // object (a store written by nothing), an undefined field, a plain string and
+  // any truthy-but-not-true value all read EXPANDED (the fail-open default,
+  // never a crash on an unexpected shape).
+  assert.equal(normalizeCollapsed({ collapsed: true }), true)
+  assert.equal(normalizeCollapsed({}), false)
+  assert.equal(normalizeCollapsed(undefined), false)
+  assert.equal(normalizeCollapsed("yes"), false)
+  assert.equal(normalizeCollapsed({ collapsed: "yes" }), false)
+  assert.equal(normalizeCollapsed({ collapsed: 1 }), false)
+  assert.equal(normalizeCollapsed({ collapsed: false }), false)
+  // The toggle is exactly the negation of the normalized read: expanded flips
+  // to collapsed, collapsed flips back, and any unknown shape reads expanded
+  // so its toggle lands on collapsed.
+  assert.equal(toggleCollapsed({ collapsed: false }), true)
+  assert.equal(toggleCollapsed({ collapsed: true }), false)
+  assert.equal(toggleCollapsed({}), true)
+  assert.equal(toggleCollapsed(undefined), true)
+  assert.equal(toggleCollapsed({ collapsed: true }), !normalizeCollapsed({ collapsed: true }))
+  assert.equal(toggleCollapsed({}), !normalizeCollapsed({}))
+})
+
+test("sidebarHeaderLine renders the collapse header: the expanded arrow without a count, the collapsed arrow with the account count", () => {
+  // The sidebar block's header line: expanded shows the down arrow with the
+  // plain title, collapsed shows the right arrow plus the account count - the
+  // count rides the COLLAPSED header only (the expanded block already renders
+  // the accounts themselves). No pluralization logic: "1 accounts" is the
+  // pinned wording, mirroring the aggregate line's own pinned shape.
+  assert.equal(sidebarHeaderLine(false, 2), "▼ Mistral Vibe usage")
+  assert.equal(sidebarHeaderLine(true, 2), "▶ Mistral Vibe usage, 2 accounts")
+  assert.equal(sidebarHeaderLine(false, 0), "▼ Mistral Vibe usage")
+  assert.equal(
+    sidebarHeaderLine(true, 1),
+    "▶ Mistral Vibe usage, 1 accounts",
+    "no pluralization: 1 accounts is the pinned wording",
+  )
+  assert.equal(sidebarHeaderLine(true, 0), "▶ Mistral Vibe usage, 0 accounts")
 })

@@ -9,6 +9,15 @@ import { USAGE_RPC, daysLabel } from "../src/usage.ts"
 // test walks plain { type, props } trees: no renderer, no network, no spawning,
 // and this file failing to load before the loader extension is itself the
 // loader's pin (plan entry E4).
+//
+// The sidebar collapse slice (tests 27-32): the fake context gains the durable
+// storage.store seam (the key and the expanded initial state asserted, the
+// synchronous mutator mirroring the memory fake), the line walker captures the
+// onMouseDown handlers off the <text> elements, and the pins cover the
+// default-expanded header, the click-to-collapse one-line shape, the
+// byte-for-byte re-expansion, the store residency (fresh renders and pushes
+// read the durable store), the collapsed-wraps-honesty behavior and the
+// fail-open toggle.
 
 const DAY_MS = 86_400_000
 
@@ -36,12 +45,14 @@ const FAKE_THEME = {
   },
 }
 
-function fakeTuiContext({ options = {}, model, snapshot } = {}) {
+function fakeTuiContext({ options = {}, model, snapshot, collapseMutation } = {}) {
   const claims = []
   const unregisterCalls = []
   const eventHandlers = new Map()
   let pullCalls = 0
   let store
+  let collapseStore
+  let collapseMutations = 0
   const context = {
     options,
     theme: FAKE_THEME,
@@ -69,6 +80,26 @@ function fakeTuiContext({ options = {}, model, snapshot } = {}) {
         store = { ...initial }
         return [store, (mutation) => mutation(store)]
       },
+      // The durable collapse store: the same synchronous mutator shape as the
+      // memory fake (the production mutator returns a promise; the fail-open
+      // pin injects a throwing one through collapseMutation).
+      store: (key, { initial }) => {
+        assert.equal(
+          key,
+          "usage-sidebar-collapsed",
+          "the collapse state persists in the durable store under its documented key",
+        )
+        assert.deepEqual(initial, { collapsed: false }, "the persisted default is the expanded state")
+        collapseStore = { ...initial }
+        return [
+          collapseStore,
+          (mutation) => {
+            collapseMutations += 1
+            if (collapseMutation) return collapseMutation(mutation, collapseStore)
+            return mutation(collapseStore)
+          },
+        ]
+      },
     },
     ui: {
       slot: (claim) => {
@@ -78,7 +109,16 @@ function fakeTuiContext({ options = {}, model, snapshot } = {}) {
       model: { current: () => model },
     },
   }
-  return { context, claims, unregisterCalls, eventHandlers, pullCalls: () => pullCalls, store: () => store }
+  return {
+    context,
+    claims,
+    unregisterCalls,
+    eventHandlers,
+    pullCalls: () => pullCalls,
+    store: () => store,
+    collapseStore: () => collapseStore,
+    collapseMutations: () => collapseMutations,
+  }
 }
 
 // Walk the stub descriptors: collect every <text> element's joined string and fg.
@@ -96,7 +136,8 @@ function renderedLines(node, into = []) {
     return into
   }
   if (typeof node?.type === "string") {
-    if (node.type === "text") into.push({ fg: node.props?.fg, text: textOf(node.props?.children) })
+    if (node.type === "text")
+      into.push({ fg: node.props?.fg, text: textOf(node.props?.children), onMouseDown: node.props?.onMouseDown })
     else renderedLines(node.props?.children, into)
   }
   return into
@@ -183,11 +224,12 @@ test("setup pulls the snapshot once and the seeded state renders honest pending 
   let lines = renderedLines(sidebar.render({ sessionID: "s1" }))
   assert.deepEqual(
     lines.map((line) => line.text),
-    ["beta", "budget pending"],
-    "the seeded initial state renders the two-line pending shape before the pull resolves",
+    ["▼ Mistral Vibe usage", "beta", "budget pending"],
+    "the seeded initial state renders the collapse header then the two-line pending shape before the pull resolves",
   )
-  assert.equal(lines[0].fg, FAKE_THEME.text.muted, "the pending identity line uses the dim token")
-  assert.equal(lines[1].fg, FAKE_THEME.text.muted, "the pending figures line uses the dim token")
+  assert.equal(lines[0].fg, FAKE_THEME.text.base, "the header uses the base text token")
+  assert.equal(lines[1].fg, FAKE_THEME.text.muted, "the pending identity line uses the dim token")
+  assert.equal(lines[2].fg, FAKE_THEME.text.muted, "the pending figures line uses the dim token")
   const payload = figuresSnapshot()
   pull.resolve(payload)
   await flush()
@@ -195,11 +237,11 @@ test("setup pulls the snapshot once and the seeded state renders honest pending 
   lines = renderedLines(sidebar.render({ sessionID: "s1" }))
   assert.deepEqual(
     lines.map((line) => line.text),
-    ["beta", "73.00%, 6d, €12.50 left"],
-    "the re-render shows the pulled figures (identity line, then figures with left once)",
+    ["▼ Mistral Vibe usage", "beta", "73.00%, 6d, €12.50 left"],
+    "the re-render shows the header then the pulled figures (identity line, then figures with left once)",
   )
-  assert.equal(lines[0].fg, FAKE_THEME.text.base, "the identity line uses the base text token")
-  assert.equal(lines[1].fg, FAKE_THEME.text.base, "the figures line uses the base text token")
+  assert.equal(lines[1].fg, FAKE_THEME.text.base, "the identity line uses the base text token")
+  assert.equal(lines[2].fg, FAKE_THEME.text.base, "the figures line uses the base text token")
 })
 
 // Test 18, the reactive pin: invoking the recorded updated handler with a fresh
@@ -234,8 +276,8 @@ test("the updated push mutates the store and the re-rendered descriptors show th
   assert.equal(store().generatedAt, 1_700_000_000_003, "the push mutated the memory store")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta", "42.00%, 2d, €5.25 left"],
-    "the re-rendered sidebar shows the pushed figures (two lines per account)",
+    ["▼ Mistral Vibe usage", "beta", "42.00%, 2d, €5.25 left"],
+    "the re-rendered sidebar shows the header then the pushed figures (two lines per account)",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
@@ -258,12 +300,13 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
   pull.reject(new Error("connect ECONNREFUSED 127.0.0.1:28894"))
   await flush()
   let lines = renderedLines(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
+  assert.equal(lines[0].text, "▼ Mistral Vibe usage", "the collapse header renders first, expanded by default")
   assert.equal(
-    lines[0].text,
+    lines[1].text,
     "Mistral Vibe usage unavailable: connect ECONNREFUSED 127.0.0.1:28894",
     "the pull failure renders its real cause inline, never a mask",
   )
-  assert.equal(lines[0].fg, FAKE_THEME.text.feedback.error.base, "the unavailable line uses the error token")
+  assert.equal(lines[1].fg, FAKE_THEME.text.feedback.error.base, "the unavailable line uses the error token")
   assert.ok(
     lines.some((line) => line.text === "beta"),
     "the account identity lines still render below the pull error",
@@ -292,20 +335,21 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
     },
   })
   lines = renderedLines(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
-  assert.equal(lines[0].text, "beta", "the limited account's identity line renders first")
+  assert.equal(lines[0].text, "▼ Mistral Vibe usage", "the header stays line 0 through the push")
+  assert.equal(lines[1].text, "beta", "the limited account's identity line renders first")
   assert.equal(
-    lines[1].text,
+    lines[2].text,
     "limited - You have used up your included weekly usage allowance (status 402)",
     "the usage-limited figures line carries the API's verbatim sentence plus status",
   )
-  assert.equal(lines[1].fg, FAKE_THEME.text.feedback.error.base, "the limited line uses the error token")
-  assert.equal(lines[2].text, "alpha", "the failed account's identity line follows")
+  assert.equal(lines[2].fg, FAKE_THEME.text.feedback.error.base, "the limited line uses the error token")
+  assert.equal(lines[3].text, "alpha", "the failed account's identity line follows")
   assert.equal(
-    lines[3].text,
+    lines[4].text,
     "budget failed - bridge crashed mid-fetch (status 500)",
     "the failed fetch carries its real cause plus status",
   )
-  assert.equal(lines[3].fg, FAKE_THEME.text.feedback.error.base, "the failed line uses the error token")
+  assert.equal(lines[4].fg, FAKE_THEME.text.feedback.error.base, "the failed line uses the error token")
   assert.equal(
     lines.some((line) => line.text.startsWith("Mistral Vibe usage unavailable")),
     false,
@@ -321,9 +365,9 @@ test("the honest states render verbatim: usage-limited, fetch failure, and a pul
   nonErrorPull.reject("socket hang up")
   await flush()
   assert.deepEqual(
-    texts(byAppend(plain.claims, "sidebar.content").render({ sessionID: "s1" })).slice(0, 1),
-    ["Mistral Vibe usage unavailable: socket hang up"],
-    "a non-Error pull failure renders its real cause verbatim",
+    texts(byAppend(plain.claims, "sidebar.content").render({ sessionID: "s1" })).slice(0, 2),
+    ["▼ Mistral Vibe usage", "Mistral Vibe usage unavailable: socket hang up"],
+    "a non-Error pull failure renders its real cause verbatim below the header",
   )
 })
 
@@ -396,6 +440,7 @@ test("under auto the sidebar block renders the per-currency aggregate lines with
   assert.deepEqual(
     lines,
     [
+      "▼ Mistral Vibe usage",
       "beta",
       "73.00%, 6d, €12.50 left",
       "alpha",
@@ -403,7 +448,7 @@ test("under auto the sidebar block renders the per-currency aggregate lines with
       "auto, 2 accounts (limited: alpha)",
       "6d, €12.50 left",
     ],
-    "the per-account two lines render (the limited account's own honest state included), then the aggregate's two lines: the auto identity line naming its count and the limited account, then the figures line (no percent without allowance figures)",
+    "the header renders first, then the per-account two lines (the limited account's own honest state included), then the aggregate's two lines: the auto identity line naming its count and the limited account, then the figures line (no percent without allowance figures)",
   )
 })
 
@@ -433,8 +478,8 @@ test("the days figure derives from resetAt against the render-time clock (the pu
   assert.equal(expected, "6d")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta", `73.00%, ${expected}, €12.50 left`],
-    "the rendered figures line carries the label the pure function yields for the render-time clock",
+    ["▼ Mistral Vibe usage", "beta", `73.00%, ${expected}, €12.50 left`],
+    "the header renders first, then the rendered figures line carries the label the pure function yields for the render-time clock",
   )
 })
 
@@ -462,8 +507,8 @@ test("the sidebar line composes the account name and the identity email, and the
   await flush()
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta fixture@example.invalid", "73.00%, 6d, €12.50 left"],
-    "the sidebar's identity line composes the account name and the real account identity (the email rides beside the name), the figures line below",
+    ["▼ Mistral Vibe usage", "beta fixture@example.invalid", "73.00%, 6d, €12.50 left"],
+    "the header renders first, then the sidebar's identity line composes the account name and the real account identity (the email rides beside the name), the figures line below",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
@@ -484,8 +529,8 @@ test("the sidebar line composes the account name and the identity email, and the
   await flush()
   assert.deepEqual(
     texts(byAppend(plainClaims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta", "73.00%, €12.50 left"],
-    "without an identity the sidebar shows the account name (the honest fallback)",
+    ["▼ Mistral Vibe usage", "beta", "73.00%, €12.50 left"],
+    "without an identity the sidebar shows the account name (the honest fallback), below the header",
   )
   // A name-only identity never renders the ID token's name: without an email
   // the account name stays the label ALONE (the sidebar never renders the ID
@@ -502,8 +547,8 @@ test("the sidebar line composes the account name and the identity email, and the
   await flush()
   assert.deepEqual(
     texts(byAppend(namedClaims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta", "73.00% left"],
-    "a name-only identity falls back to the account name (the name never renders as the label)",
+    ["▼ Mistral Vibe usage", "beta", "73.00% left"],
+    "a name-only identity falls back to the account name (the name never renders as the label), below the header",
   )
 })
 
@@ -545,6 +590,7 @@ test("under auto the aggregate lines carry the aggregated percent remaining and 
   assert.deepEqual(
     lines,
     [
+      "▼ Mistral Vibe usage",
       "beta",
       "50.00%, 6d, €250.00 left",
       "alpha",
@@ -552,7 +598,7 @@ test("under auto the aggregate lines carry the aggregated percent remaining and 
       "auto, 2 accounts",
       "54.84%, 2d, €340.00 left",
     ],
-    "the sidebar renders the per-account two lines, then the aggregate's identity line and its figures line (the percent remaining and the closest days)",
+    "the header renders first, then the sidebar renders the per-account two lines, then the aggregate's identity line and its figures line (the percent remaining and the closest days)",
   )
   assert.deepEqual(
     texts(byAppend(claims, "home.footer.status").render({})),
@@ -586,8 +632,8 @@ test("empty options still claim the surfaces when the server's snapshot carries 
   assert.equal(store().generatedAt, payload.generatedAt, "the snapshot's generation time rides along")
   assert.deepEqual(
     texts(byAppend(claims, "sidebar.content").render({ sessionID: "s1" })),
-    ["beta", "73.00%, 6d, €12.50 left"],
-    "the surfaces render the snapshot's figures (two lines per account: identity, then figures)",
+    ["▼ Mistral Vibe usage", "beta", "73.00%, 6d, €12.50 left"],
+    "the surfaces render the header then the snapshot's figures (two lines per account: identity, then figures)",
   )
   for (const cleanup of cleanups) cleanup()
   assert.equal(unregisterCalls.length, 3, "every claim's unregister runs")
@@ -605,11 +651,192 @@ test("empty options with a failed pull still claim the surfaces and render the p
   await flush()
   assert.equal(claims.length, 3, "the claims are made so the error line renders - never silent")
   const lines = renderedLines(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
+  assert.equal(lines[0].text, "▼ Mistral Vibe usage", "the collapse header renders first, expanded by default")
   assert.equal(
-    lines[0].text,
+    lines[1].text,
     "Mistral Vibe usage unavailable: connect ECONNREFUSED 127.0.0.1:28894",
     "the pull failure renders its real cause inline, even with empty options",
   )
-  assert.equal(lines[0].fg, FAKE_THEME.text.feedback.error.base, "the unavailable line uses the error token")
-  assert.equal(lines.length, 1, "no account lines without a seed - the error line alone")
+  assert.equal(lines[1].fg, FAKE_THEME.text.feedback.error.base, "the unavailable line uses the error token")
+  assert.equal(lines.length, 2, "no account lines without a seed - the header plus the error line alone")
+})
+
+// Test 27, the default-expanded pin: the sidebar block renders the collapse
+// header FIRST, expanded by default (today's behavior), in the base text
+// token, and the header's <text> element carries the onMouseDown toggle - a
+// surface without mouse events simply never invokes it and stays expanded.
+test("the sidebar renders the collapse header first: expanded by default, base token, carrying the onMouseDown toggle", async () => {
+  const { context, claims } = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+  })
+  registerUsageSurfaces(context)
+  await flush()
+  const lines = renderedLines(byAppend(claims, "sidebar.content").render({ sessionID: "s1" }))
+  assert.equal(lines[0].text, "▼ Mistral Vibe usage", "the expanded header is line 0")
+  assert.equal(lines[0].fg, FAKE_THEME.text.base, "the header uses the base text token")
+  assert.equal(typeof lines[0].onMouseDown, "function", "the header element carries the collapse handler")
+  assert.equal(lines[1].text, "beta", "the detail rows render below the header in the expanded default")
+})
+
+// Test 28, the click-to-collapse pin: invoking the header's handler collapses
+// the block to EXACTLY one line - the header with the account count - with no
+// per-account tuples, no aggregate and no pull-error line.
+test("clicking the header collapses the block to exactly one line: the header with the account count, no detail rows", async () => {
+  const { context, claims, collapseStore, collapseMutations } = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+  })
+  registerUsageSurfaces(context)
+  await flush()
+  const sidebar = byAppend(claims, "sidebar.content")
+  let lines = renderedLines(sidebar.render({ sessionID: "s1" }))
+  assert.ok(lines.length > 1, "the block is expanded with detail rows before the click")
+  lines[0].onMouseDown()
+  lines = renderedLines(sidebar.render({ sessionID: "s1" }))
+  assert.deepEqual(
+    lines.map((line) => line.text),
+    ["▶ Mistral Vibe usage, 1 accounts"],
+    "the collapsed block is EXACTLY one line: the header with the account count, no tuples, no aggregate, no pull-error",
+  )
+  assert.equal(collapseMutations(), 1, "the toggle went through the durable store's mutator")
+  assert.equal(collapseStore().collapsed, true, "the collapsed state lands in the durable store")
+})
+
+// Test 29, the click-again pin: clicking the collapsed header re-expands the
+// block, and the re-expanded render matches the pre-collapse figures
+// byte-for-byte (the collapse never mutates the figures, only their
+// visibility).
+test("clicking the collapsed header re-expands the block to the same figures byte-for-byte", async () => {
+  const { context, claims } = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+  })
+  registerUsageSurfaces(context)
+  await flush()
+  const sidebar = byAppend(claims, "sidebar.content")
+  const expandedBefore = texts(sidebar.render({ sessionID: "s1" }))
+  renderedLines(sidebar.render({ sessionID: "s1" }))[0].onMouseDown()
+  const collapsedLines = renderedLines(sidebar.render({ sessionID: "s1" }))
+  assert.equal(collapsedLines.length, 1, "the block is collapsed")
+  assert.equal(typeof collapsedLines[0].onMouseDown, "function", "the collapsed header still carries the handler")
+  collapsedLines[0].onMouseDown()
+  assert.deepEqual(
+    texts(sidebar.render({ sessionID: "s1" })),
+    expandedBefore,
+    "the re-expanded block matches the pre-collapse render byte-for-byte",
+  )
+})
+
+// Test 30, the persistence pin: the collapse state lives in the DURABLE
+// store, never in the render - fresh render invocations read it from the
+// store, it survives an unrelated push (the snapshot path never touches it),
+// and expanding after the push shows the PUSHED figures.
+test("the collapse state lives in the durable store, not the render: it survives fresh renders and pushes, and expands to the pushed figures", async () => {
+  const { context, claims, eventHandlers, collapseStore } = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+  })
+  registerUsageSurfaces(context)
+  await flush()
+  const sidebar = byAppend(claims, "sidebar.content")
+  renderedLines(sidebar.render({ sessionID: "s1" }))[0].onMouseDown()
+  assert.equal(collapseStore().collapsed, true, "the click wrote the durable store")
+  assert.deepEqual(
+    texts(sidebar.render({ sessionID: "s1" })),
+    ["▶ Mistral Vibe usage, 1 accounts"],
+    "a fresh render invocation (no click between) still reads collapsed from the store",
+  )
+  assert.deepEqual(
+    texts(sidebar.render({ sessionID: "s1" })),
+    ["▶ Mistral Vibe usage, 1 accounts"],
+    "and so does the next one: the render holds no collapse state of its own",
+  )
+  // An unrelated push mutates only the snapshot: the block stays collapsed.
+  eventHandlers.get("updated")({
+    data: {
+      accounts: [
+        {
+          ...betaIdentity,
+          percentRemaining: 42,
+          remaining: 5.25,
+          currency: "EUR",
+          resetAt: Date.now() + 2.5 * DAY_MS,
+          fetchedAt: 1_700_000_000_007,
+        },
+      ],
+      auto: false,
+      generatedAt: 1_700_000_000_008,
+    },
+  })
+  assert.deepEqual(
+    texts(sidebar.render({ sessionID: "s1" })),
+    ["▶ Mistral Vibe usage, 1 accounts"],
+    "the push never reset the collapse state (the snapshot path does not touch it)",
+  )
+  renderedLines(sidebar.render({ sessionID: "s1" }))[0].onMouseDown()
+  assert.deepEqual(
+    texts(sidebar.render({ sessionID: "s1" })),
+    ["▼ Mistral Vibe usage", "beta", "42.00%, 2d, €5.25 left"],
+    "expanding after the push shows the PUSHED figures (the collapse hid rows, never mutated them)",
+  )
+})
+
+// Test 31, the collapsed-wraps-honesty pin (test 19's rejected-pull scenario):
+// collapsing hides the honest states (a user-initiated visibility choice), and
+// expanding returns the REAL pull-error cause inline - the collapse wraps the
+// honest states, never replaces them.
+test("the collapse wraps the honest states: collapsed hides the pull-error line, expanding returns the real cause inline", async () => {
+  const pull = deferred()
+  const { context, claims } = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }, { name: "alpha" }] },
+    snapshot: pull.promise,
+  })
+  registerUsageSurfaces(context)
+  pull.reject(new Error("connect ECONNREFUSED 127.0.0.1:28894"))
+  await flush()
+  const sidebar = byAppend(claims, "sidebar.content")
+  let lines = renderedLines(sidebar.render({ sessionID: "s1" }))
+  assert.equal(
+    lines[1].text,
+    "Mistral Vibe usage unavailable: connect ECONNREFUSED 127.0.0.1:28894",
+    "expanded: the real pull-error cause renders inline (never a mask)",
+  )
+  lines[0].onMouseDown()
+  assert.deepEqual(
+    texts(sidebar.render({ sessionID: "s1" })),
+    ["▶ Mistral Vibe usage, 2 accounts"],
+    "collapsed: the header alone (the user-initiated visibility choice hides the error line)",
+  )
+  lines = renderedLines(sidebar.render({ sessionID: "s1" }))
+  lines[0].onMouseDown()
+  assert.equal(
+    renderedLines(sidebar.render({ sessionID: "s1" }))[1].text,
+    "Mistral Vibe usage unavailable: connect ECONNREFUSED 127.0.0.1:28894",
+    "expanded again: the honest pull-error cause returns inline - the collapse hid it, never replaced it",
+  )
+})
+
+// Test 32, the fail-open toggle pin: a THROWING store mutator (a failing
+// durable write) never crashes the handler, and the render keeps the previous
+// state - the collapse degrades to the state on disk, never to a crash.
+test("a throwing collapse mutator never crashes the toggle and the render keeps the previous state (fail open)", async () => {
+  const { context, claims } = fakeTuiContext({
+    options: { accounts: [{ name: "beta" }] },
+    snapshot: Promise.resolve(figuresSnapshot()),
+    collapseMutation: () => {
+      throw new Error("disk full")
+    },
+  })
+  registerUsageSurfaces(context)
+  await flush()
+  const sidebar = byAppend(claims, "sidebar.content")
+  const lines = renderedLines(sidebar.render({ sessionID: "s1" }))
+  const before = lines.map((line) => line.text)
+  assert.doesNotThrow(() => lines[0].onMouseDown(), "the toggle never crashes on a failing store write")
+  assert.deepEqual(
+    texts(sidebar.render({ sessionID: "s1" })),
+    before,
+    "the render keeps the previous (expanded) state after the failed toggle",
+  )
 })
