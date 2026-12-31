@@ -76,6 +76,7 @@ import {
   recordUsage,
   recordUsageError,
   resetUsageStore,
+  toggleVisible,
   usageRecord,
   type UsageSnapshot,
 } from "./usage.js"
@@ -1004,6 +1005,49 @@ export default Plugin.define({
           await steer(message)
         },
       })
+      // The two usage-surface visibility toggles: each flips its own persisted
+      // setting through the SAME durable storage surface the TUI reads (the
+      // cross-process seam the credential-death store rides: the server writes
+      // the key, the TUI's storage.store reads it at registration), then steers
+      // exactly ONE confirmation stating the new state. No config file is
+      // edited - the state lives in the durable store only. The visible
+      // default is today's behavior, so the first toggle hides; a hidden
+      // setting skips its surface's claim at the next registration (a TUI
+      // restart or plugin reload), honestly absent, and showing claims it
+      // back unchanged. A storage failure steers its real cause inline
+      // (never masked, never thrown past the command).
+      const addVisibilityToggle = (name: string, key: string, label: string, description: string) =>
+        editor.add({
+          name,
+          description,
+          execute: async (input) => {
+            const steer = (text: string) =>
+              ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery })
+            let message: string
+            try {
+              const shown = toggleVisible(await ctx.storage.get(key))
+              await ctx.storage.set(key, { visible: shown })
+              message = `${label} usage data: ${shown ? "shown" : "hidden"}`
+            } catch (error) {
+              message = `The ${label.toLowerCase()} usage setting could not be toggled: ${
+                error instanceof Error ? error.message : String(error)
+              }`
+            }
+            await steer(message)
+          },
+        })
+      addVisibilityToggle(
+        "opencode-mistral-vibe:sidebar-usage",
+        "sidebar-usage-visible",
+        "Sidebar",
+        "Toggle the TUI sidebar's Mistral Vibe usage block between shown and hidden",
+      )
+      addVisibilityToggle(
+        "opencode-mistral-vibe:statusbar-usage",
+        "statusbar-usage-visible",
+        "Status bar",
+        "Toggle the TUI status bar's Mistral Vibe usage data between shown and hidden",
+      )
       // The config-ux command (plan-config-ux-02-execution.md T2, citing D1/D3):
       // it steers exactly ONE instruction message. The remove/rename verbs and
       // every config-edit instruction are STEER-ONLY - the plugin never writes

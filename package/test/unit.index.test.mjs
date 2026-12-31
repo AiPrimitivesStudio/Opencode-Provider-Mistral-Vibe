@@ -80,6 +80,10 @@ function mockContext({ workspaceID, saved, connection, options, projectDirectory
   // credential-death store: the publish writes it, the cold-start fallback
   // in the registered snapshot handler reads it back.
   let usageSnapshotStore
+  // The two usage-visibility settings are STATEFUL too: the toggle commands
+  // read their own previous write back, so a get that answers undefined for
+  // the keys would turn every toggle into hide (never show again).
+  const visibilityStores = {}
   const ctx = {
     location: {
       workspaceID,
@@ -99,10 +103,13 @@ function mockContext({ workspaceID, saved, connection, options, projectDirectory
               ? credentialDeathStore
               : key === "usage-snapshot"
                 ? usageSnapshotStore
-                : undefined,
+                : key === "sidebar-usage-visible" || key === "statusbar-usage-visible"
+                  ? visibilityStores[key]
+                  : undefined,
       set: async (key, value) => {
         if (key === "credential-death") credentialDeathStore = value
         if (key === "usage-snapshot") usageSnapshotStore = value
+        if (key === "sidebar-usage-visible" || key === "statusbar-usage-visible") visibilityStores[key] = value
         calls.storageSet.push({ key, value })
       },
     },
@@ -611,7 +618,7 @@ test("setup() completes and registers while a bridge probe hangs (the startup re
       ["mistral-vibe-a", "mistral-vibe-b"],
       "both accounts' integrations are registered",
     )
-    assert.equal(ctx.calls.commands.length, 7, "every command is registered")
+    assert.equal(ctx.calls.commands.length, 9, "every command is registered")
   } finally {
     // GREEN: teardown aborts the hanging background probes immediately.
     // RED: setup has not settled yet - let the probes drain through their
@@ -1805,6 +1812,8 @@ test("the report command registers beside version with the D1 name and descripti
       "opencode-mistral-vibe:status",
       "opencode-mistral-vibe:models",
       "opencode-mistral-vibe:refresh",
+      "opencode-mistral-vibe:sidebar-usage",
+      "opencode-mistral-vibe:statusbar-usage",
       "opencode-mistral-vibe:accounts",
     ])
     const command = ctx.calls.commands.find((definition) => definition.name === "opencode-mistral-vibe:report")
@@ -1931,8 +1940,8 @@ test("the registered commands and the help content stay in sync (both directions
     const helpText = ctx.calls.prompts[0].text
     const listed = [...helpText.matchAll(/^\/opencode-mistral-vibe:(\S+)/gm)].map((match) => match[1])
     const registered = ctx.calls.commands.map((definition) => definition.name.replace("opencode-mistral-vibe:", ""))
-    assert.equal(registered.length, 7, "seven commands are registered")
-    assert.equal(COMMAND_SUMMARY.length, 7, "COMMAND_SUMMARY lists exactly seven entries")
+    assert.equal(registered.length, 9, "nine commands are registered")
+    assert.equal(COMMAND_SUMMARY.length, 9, "COMMAND_SUMMARY lists exactly nine entries")
     assert.deepEqual(
       [...listed].sort(),
       [...registered].sort(),
@@ -1960,6 +1969,8 @@ const MODELS_FOOTER =
   "/opencode-mistral-vibe:refresh fetches fresh catalogs; the auto route's union (the auto/ model namespace, present with 2+ accounts) spans exactly these per-account lists, authenticated entries only."
 const EVERY_ACCOUNT_LINE = "Budget refresh: ran (the same fetch the 5-minute cadence uses for every account)."
 const RAN_LINE = "Budget refresh: ran (the same fetch the 5-minute auto cadence uses)."
+const SIDEBAR_USAGE_DESCRIPTION = "Toggle the TUI sidebar's Mistral Vibe usage block between shown and hidden"
+const STATUSBAR_USAGE_DESCRIPTION = "Toggle the TUI status bar's Mistral Vibe usage data between shown and hidden"
 
 const command = (ctx, name) => {
   const definition = ctx.calls.commands.find((entry) => entry.name === name)
@@ -1984,6 +1995,140 @@ test("the three visibility commands register beside the existing suite, bare-arg
       assert.ok(entry, `COMMAND_SUMMARY gains the ${short} entry`)
       assert.equal(entry.args, "", "the visibility commands are bare runs (no args)")
     }
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+// --- the usage-visibility toggle commands (the collapse initiative's commands
+// slice): two persisted settings the commands flip server-side through the
+// SAME durable storage surface the TUI reads (the credential-death precedent
+// - the server writes the key, the TUI store reads it), steering exactly ONE
+// confirmation stating the new state.
+
+test("the two usage-visibility toggle commands register beside the suite, bare-args in COMMAND_SUMMARY", async () => {
+  const { COMMAND_SUMMARY } = await import("../src/help.ts")
+  const ctx = mockContext({})
+  const teardown = await plugin.setup(ctx)
+  try {
+    const descriptions = new Map(ctx.calls.commands.map((definition) => [definition.name, definition.description]))
+    for (const [name, description] of [
+      ["opencode-mistral-vibe:sidebar-usage", SIDEBAR_USAGE_DESCRIPTION],
+      ["opencode-mistral-vibe:statusbar-usage", STATUSBAR_USAGE_DESCRIPTION],
+    ]) {
+      assert.equal(descriptions.get(name), description, `the ${name} command registers with its pinned description`)
+      const short = name.replace("opencode-mistral-vibe:", "")
+      const entry = COMMAND_SUMMARY.find((candidate) => candidate.name === short)
+      assert.ok(entry, `COMMAND_SUMMARY gains the ${short} entry`)
+      assert.equal(entry.args, "", "the toggle commands are bare runs (no args)")
+    }
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the sidebar-usage command toggles the durable setting and steers the new state once per invocation", async () => {
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const run = async () =>
+      await command(ctx, "opencode-mistral-vibe:sidebar-usage").execute({
+        sessionID: "ses_test",
+        prompt: { text: "" },
+        delivery: "steer",
+      })
+    await run()
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+    assert.equal(ctx.calls.prompts[0].text, "Sidebar usage data: hidden", "the visible default flips to hidden first")
+    assert.deepEqual(
+      ctx.calls.storageSet.filter((entry) => entry.key === "sidebar-usage-visible"),
+      [{ key: "sidebar-usage-visible", value: { visible: false } }],
+      "the toggle writes the durable store under the documented key",
+    )
+    await run()
+    assert.equal(ctx.calls.prompts.length, 2, "the second invocation steers its own one message")
+    assert.equal(
+      ctx.calls.prompts[1].text,
+      "Sidebar usage data: shown",
+      "the second toggle reads its own previous write back and flips to shown",
+    )
+    assert.deepEqual(
+      ctx.calls.storageSet.filter((entry) => entry.key === "sidebar-usage-visible").at(-1),
+      { key: "sidebar-usage-visible", value: { visible: true } },
+      "the shown state lands in the durable store",
+    )
+    assert.equal(
+      ctx.calls.storageSet.some((entry) => entry.key === "statusbar-usage-visible"),
+      false,
+      "the sidebar toggle never touches the status bar's own setting",
+    )
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("the statusbar-usage command toggles the durable setting and steers the new state once per invocation", async () => {
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const run = async () =>
+      await command(ctx, "opencode-mistral-vibe:statusbar-usage").execute({
+        sessionID: "ses_test",
+        prompt: { text: "" },
+        delivery: "steer",
+      })
+    await run()
+    assert.equal(ctx.calls.prompts.length, 1, "exactly ONE steer message per invocation")
+    assert.equal(
+      ctx.calls.prompts[0].text,
+      "Status bar usage data: hidden",
+      "the visible default flips to hidden first",
+    )
+    assert.deepEqual(
+      ctx.calls.storageSet.filter((entry) => entry.key === "statusbar-usage-visible"),
+      [{ key: "statusbar-usage-visible", value: { visible: false } }],
+      "the toggle writes the durable store under the documented key",
+    )
+    await run()
+    assert.equal(ctx.calls.prompts[1].text, "Status bar usage data: shown", "the second toggle flips back to shown")
+    assert.deepEqual(
+      ctx.calls.storageSet.filter((entry) => entry.key === "statusbar-usage-visible").at(-1),
+      { key: "statusbar-usage-visible", value: { visible: true } },
+      "the shown state lands in the durable store",
+    )
+    assert.equal(
+      ctx.calls.storageSet.some((entry) => entry.key === "sidebar-usage-visible"),
+      false,
+      "the status bar toggle never touches the sidebar's own setting",
+    )
+  } finally {
+    await teardown()
+    delete process.env.FAKE_BRIDGE_SCENARIO
+  }
+})
+
+test("a failing storage write steers the toggle's real cause inline, never masked and never thrown past the command", async () => {
+  const ctx = mockContext({ connection: CONNECTION })
+  const teardown = await plugin.setup(ctx)
+  try {
+    ctx.storage.set = async (key) => {
+      if (key === "sidebar-usage-visible" || key === "statusbar-usage-visible") throw new Error("disk quota exceeded")
+      throw new Error("unexpected key")
+    }
+    await command(ctx, "opencode-mistral-vibe:sidebar-usage").execute({
+      sessionID: "ses_test",
+      prompt: { text: "" },
+      delivery: "steer",
+    })
+    assert.equal(ctx.calls.prompts.length, 1, "the failed toggle still steers exactly ONE message")
+    assert.equal(
+      ctx.calls.prompts[0].text,
+      "The sidebar usage setting could not be toggled: disk quota exceeded",
+      "the real cause rides inline (never a mask, never a throw past the command)",
+    )
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO
@@ -2426,7 +2571,7 @@ test("the accounts command registers beside the six with the merged description"
   const teardown = await plugin.setup(ctx)
   try {
     assert.equal(command(ctx, "opencode-mistral-vibe:accounts").description, ACCOUNTS_DESCRIPTION)
-    assert.equal(ctx.calls.commands.length, 7, "seven commands are registered in total")
+    assert.equal(ctx.calls.commands.length, 9, "nine commands are registered in total")
   } finally {
     await teardown()
     delete process.env.FAKE_BRIDGE_SCENARIO

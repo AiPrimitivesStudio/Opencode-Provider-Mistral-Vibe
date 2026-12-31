@@ -485,6 +485,54 @@ export function seedSnapshot(config: {
   }
 }
 
+// --- the sidebar collapse helpers (pure, durable-store-shaped) ------------------
+
+/**
+ * Normalize a persisted collapse value: true ONLY for the explicit
+ * { collapsed: true }. Everything else - an empty object, a missing field, a
+ * plain string, a truthy-but-not-true value - reads EXPANDED: the fail-open
+ * default, so an unexpected durable-store shape never crashes the render.
+ */
+export function normalizeCollapsed(value: unknown): boolean {
+  return typeof value === "object" && value !== null && (value as { collapsed?: unknown }).collapsed === true
+}
+
+/** The toggle's next state: the negation of the normalized read. */
+export function toggleCollapsed(value: unknown): boolean {
+  return !normalizeCollapsed(value)
+}
+
+/**
+ * The sidebar block's collapse header: the down arrow and the plain title when
+ * expanded (the accounts render below it, so no count is needed), the right
+ * arrow plus the account count when collapsed (the count is the only figure
+ * the collapsed state carries). No pluralization logic: "1 accounts" is the
+ * pinned wording, mirroring the aggregate identity line's own shape.
+ */
+export function sidebarHeaderLine(collapsed: boolean, accountCount: number): string {
+  return collapsed ? `▶ Mistral Vibe usage, ${accountCount} accounts` : "▼ Mistral Vibe usage"
+}
+
+// --- the usage-surface visibility helpers (pure, durable-store-shaped) ------
+
+/**
+ * Normalize a persisted visibility value: HIDDEN only for the explicit
+ * { visible: false }. Everything else - an empty object, a missing field, a
+ * plain string, a falsy-but-not-false value - reads VISIBLE. The default is
+ * INVERTED from the collapse's on purpose: the visible surface is today's
+ * behavior, so an unexpected durable-store shape (or a store the toggle
+ * commands never wrote) can never silently hide a surface - only the user's
+ * own explicit choice can.
+ */
+export function normalizeVisible(value: unknown): boolean {
+  return !(typeof value === "object" && value !== null && (value as { visible?: unknown }).visible === false)
+}
+
+/** The visibility toggle's next state: the negation of the normalized read (shown flips to hidden and back, an unknown shape reads visible so its toggle lands on hidden). */
+export function toggleVisible(value: unknown): boolean {
+  return !normalizeVisible(value)
+}
+
 // --- the pure line renderers (exact wording, unit-tested without any JSX) ------
 
 const causeSuffix = (status: number | undefined): string => (status !== undefined ? ` (status ${status})` : "")
